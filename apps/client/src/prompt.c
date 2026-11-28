@@ -1,0 +1,105 @@
+#include "client.h"
+#include "protocol_defs.h"
+#include "log.h"
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define PROMPT "client> "
+
+static uint32_t next_req_id = 100;   /* LOGIN used 1 */
+
+static void show_prompt(void)
+{
+    fputs(PROMPT, stdout);
+    fflush(stdout);
+}
+
+static void print_nodes(const uint8_t *p, uint32_t len)
+{
+    nodes_resp_t head;
+    if (len < sizeof head) { puts("bad NODES reply"); return; }
+    memcpy(&head, p, sizeof head);
+    uint32_t count = ntohl(head.count);
+    if (len != sizeof head + (size_t)count * sizeof(node_info_t)) { puts("bad NODES reply"); return; }
+
+    if (count == 0) { puts("No workers connected."); return; }
+    printf("%-6s %-10s %-11s %-15s %-9s %s\n", "ID", "STATE", "CORES", "RAM(MB)", "GPU", "JOBS");
+    for (uint32_t i = 0; i < count; i++) {
+        node_info_t n;
+        memcpy(&n, p + sizeof head + i * sizeof n, sizeof n);
+        printf("%-6u %-10s %u/%-9u %u/%-13u %u/%-7u %u\n",
+               ntohl(n.id), worker_state_str(n.state),
+               ntohl(n.cores_free), ntohl(n.cores_total),
+               ntohl(n.ram_free_mb), ntohl(n.ram_total_mb),
+               ntohl(n.gpu_free), ntohl(n.gpu_total), ntohl(n.running_jobs));
+    }
+}
+
+/* One command line. Returns 1 to quit, 0 to keep going. */
+static int run_command(int fd, char *line)
+{
+    char *cmd = strtok(line, " \t\r");
+    if (!cmd) { show_prompt(); return 0; }
+
+    if (!strcmp(cmd, "exit") || !strcmp(cmd, "quit"))
+        return 1;
+    if (!strcmp(cmd, "help")) {
+        puts("Commands: nodes, help, exit");
+    } else if (!strcmp(cmd, "nodes")) {
+        if (send_msg(fd, MSG_NODES_REQ, next_req_id++, NULL, 0) < 0) {
+            puts("Lost connection to the scheduler.");
+            return 1;
+        }
+        return 0;                       /* prompt comes back after the reply */
+    } else {
+        printf("Unknown command '%s'. Type 'help'.\n", cmd);
+    }
+    show_prompt();
+    return 0;
+}
+
+void client_run(int fd)
+{
+    uint8_t *buf = malloc(MAX_PAYLOAD);          /* big enough for any reply */
+    if (!buf) return;
+
+    char line[256];
+    size_t llen = 0;
+    struct pollfd pf[2] = { { .fd = STDIN_FILENO, .events = POLLIN },
+                            { .fd = fd,           .events = POLLIN } };
+    show_prompt();
+
+    for (;;) {
+        if (poll(pf, 2, -1) < 0) continue;       /* EINTR: just retry */
+
+        if (pf[0].revents & (POLLIN | POLLHUP)) {
+            char ch;
+            ssize_t r = read(STDIN_FILENO, &ch, 1);
+            if (r <= 0) break;                   /* EOF (Ctrl+D): leave */
+            if (ch != '\n') {
+                if (llen < sizeof line - 1) line[llen++] = ch;
+                continue;
+            }
+            line[llen] = '\0';
+            llen = 0;
+            if (run_command(fd, line)) break;
+        }
+
+        if (pf[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            msg_hdr_t hdr;
+            if (recv_msg(fd, &hdr, buf, MAX_PAYLOAD) < 0) {
+                puts("\nScheduler closed the connection.");
+                break;
+            }
+            if (hdr.type == MSG_NODES_RESP)
+                print_nodes(buf, hdr.length);
+            else
+                log_line(CLIENT_LOG_TAG, "ignoring %s", msg_type_str(hdr.type));
+            show_prompt();
+        }
+    }
+    free(buf);
+}
