@@ -26,6 +26,8 @@ sleep 0.3
   echo "status 1"
   echo "status 2"
   echo "status 99"
+  echo "logs 1"           # ls lists the job directory: its own output.log
+  echo "logs 99"
   sleep 0.5
   echo "exit" ) | ./client 127.0.0.1 "$PORT" -user smoke -discovery-port "$DPORT" >"$OUT/client.log" 2>&1
 
@@ -49,6 +51,8 @@ check "status shows peak RAM"    "- Peak RAM: [0-9]*MB / 100MB Limit"
 check "status shows CPU time"    "- CPU Time: [0-9.]*s"
 check "status shows the reason" "\[Job 2\] Reason: Exited with code 1"
 check "status of unknown job"   "\[Job 99\] NO_SUCH_JOB"
+check "logs shows the job's output" "output.log"
+check "logs of an unknown job"      "No such job (99)"
 
 [ "$fail" = 0 ] || { echo "--- client.log"; cat "$OUT/client.log"; }
 exit "$fail"

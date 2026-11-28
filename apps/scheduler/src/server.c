@@ -14,6 +14,7 @@
 #include "health.h"
 #include "jobs.h"
 #include "log.h"
+#include "logs.h"
 #include "net.h"
 
 /* ---------- args / init ---------- */
@@ -306,6 +307,7 @@ static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_SUBMIT] = handle_submit,
     [MSG_STATUS_REQ] = handle_status,
     [MSG_CANCEL_REQ] = handle_cancel,
+    [MSG_LOGS_REQ] = handle_logs_req,
     [MSG_JOB_STARTED] = handle_job_started,
     [MSG_JOB_OUTPUT] = handle_job_output,
     [MSG_JOB_RESULT] = handle_job_result,

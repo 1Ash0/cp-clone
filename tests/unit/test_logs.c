@@ -3,6 +3,7 @@
 
 #include "fixture.h"
 #include "health.h"
+#include "logs.h"
 
 /* A JOB_OUTPUT frame from worker w for `j`, as the event loop would hand it over. */
 static int send_output(worker_t *w, const job_t *j, uint8_t attempt, const char *text, time_t now)
@@ -111,9 +112,112 @@ static void test_only_the_newest_64k(void)
     puts("ok  only the newest 64 KB of a long output is kept");
 }
 
+/* ---- `logs <job_id>` ---- */
+
+/* Ask for a job's logs as a client would. */
+static void ask_logs(conn_t *client, uint32_t job_id)
+{
+    logs_req_t rq = {.job_id = htonl(job_id), .follow = 0};
+    msg_hdr_t hdr = {.type = MSG_LOGS_REQ, .req_id = 11, .length = sizeof rq};
+    CHECK(handle_logs_req(&s, client, &hdr, (const uint8_t *)&rq, 1) == 0);
+}
+
+/* Read the reply: all LOG_DATA text into `text`, up to the LOG_END. Returns the
+ * LOG_END's error code; *frames counts the data frames, *biggest the largest one. */
+static int read_logs(int fd, char *text, size_t cap, int *frames, size_t *biggest)
+{
+    size_t used = 0;
+    *frames = 0;
+    *biggest = 0;
+    for (;;)
+    {
+        msg_hdr_t hdr;
+        uint8_t buf[OUTPUT_CHUNK_SIZE + 64];
+        CHECK(recv_msg(fd, &hdr, buf, sizeof buf) == 0);
+        CHECK(hdr.req_id == 11); /* every frame answers the request */
+        if (hdr.type == MSG_LOG_END)
+        {
+            log_end_t e;
+            memcpy(&e, buf, sizeof e);
+            text[used] = '\0';
+            return e.err;
+        }
+        CHECK(hdr.type == MSG_LOG_DATA && hdr.length > sizeof(log_data_hdr_t));
+        size_t n = hdr.length - sizeof(log_data_hdr_t);
+        CHECK(used + n < cap);
+        memcpy(text + used, buf + sizeof(log_data_hdr_t), n);
+        used += n;
+        (*frames)++;
+        if (n > *biggest)
+            *biggest = n;
+    }
+}
+
+static void test_logs_shows_the_output(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+    CHECK(send_output(w, j, 1, "line one\n", 1) == 0);
+    CHECK(send_output(w, j, 1, "line two\n", 1) == 0);
+
+    ask_logs(c, j->id);
+    char text[100000];
+    int frames;
+    size_t biggest;
+    CHECK(read_logs(fd, text, sizeof text, &frames, &biggest) == ERR_OK);
+    CHECK(strcmp(text, "line one\nline two\n") == 0 && frames == 1);
+    puts("ok  logs: what the job wrote so far, then LOG_END");
+}
+
+static void test_logs_edge_cases(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    job_t *quiet = add_job(1, 100);
+    char text[100000];
+    int frames;
+    size_t biggest;
+
+    ask_logs(c, quiet->id); /* a job that has written nothing */
+    CHECK(read_logs(fd, text, sizeof text, &frames, &biggest) == ERR_OK && frames == 0);
+
+    ask_logs(c, 4242); /* a job that does not exist */
+    CHECK(read_logs(fd, text, sizeof text, &frames, &biggest) == ERR_NO_SUCH_JOB && frames == 0);
+    puts("ok  logs: silent job gives just LOG_END, unknown job says NO_SUCH_JOB");
+}
+
+static void test_logs_big_output(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+
+    char chunk[1001];
+    memset(chunk, 'x', 1000);
+    chunk[1000] = '\0';
+    for (int i = 0; i < 100; i++) /* 100 KB: more than is kept */
+        CHECK(send_output(w, j, 1, chunk, 1) == 0);
+
+    ask_logs(c, j->id);
+    static char text[100000];
+    int frames;
+    size_t biggest;
+    CHECK(read_logs(fd, text, sizeof text, &frames, &biggest) == ERR_OK);
+    CHECK(strncmp(text, "[... earlier output is no longer kept ...]\n", 10) == 0); /* it says so */
+    CHECK(strlen(text) > LOG_BUFFER_BYTES);                                            /* note + 64 KB */
+    CHECK(frames >= 5 && biggest <= OUTPUT_CHUNK_SIZE);                                /* in pieces */
+    puts("ok  logs: long output is sent in pieces, with a note that the start is gone");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_output_is_kept, test_wrong_senders_are_ignored,
+    void (*tests[])(void) = {test_logs_shows_the_output, test_logs_edge_cases, test_logs_big_output,
+                             test_output_is_kept, test_wrong_senders_are_ignored,
                              test_only_workers_send_output, test_new_attempt_starts_a_new_log,
                              test_only_the_newest_64k};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)

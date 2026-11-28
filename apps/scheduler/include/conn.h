@@ -57,6 +57,12 @@ void conn_consume(conn_t *c, size_t n);
 int conn_send(conn_t *c, uint16_t type, uint32_t req_id,
               const void *payload, uint32_t len);
 
+/* The same for a message made of a fixed struct followed by raw bytes
+ * (a log chunk: header, then the text), queued as one frame. */
+int conn_send2(conn_t *c, uint16_t type, uint32_t req_id,
+               const void *fixed, uint32_t fixed_len,
+               const void *data, uint32_t data_len);
+
 /* Flush what the socket accepts. Marks dead and returns -1 on error. */
 int conn_flush(conn_t *c);
 

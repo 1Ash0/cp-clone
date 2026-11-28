@@ -119,9 +119,16 @@ int conn_flush(conn_t *c)
 int conn_send(conn_t *c, uint16_t type, uint32_t req_id,
               const void *payload, uint32_t len)
 {
+    return conn_send2(c, type, req_id, payload, len, NULL, 0);
+}
+
+int conn_send2(conn_t *c, uint16_t type, uint32_t req_id,
+               const void *fixed, uint32_t fixed_len,
+               const void *data, uint32_t data_len)
+{
     if (c->dead)
         return -1;
-    if (outq_push_msg(&c->outq, type, req_id, payload, len, NULL, 0) < 0)
+    if (outq_push_msg(&c->outq, type, req_id, fixed, fixed_len, data, data_len) < 0)
     {
         c->dead = true;
         return -1;

@@ -96,6 +96,43 @@ static void print_generic(const uint8_t *p, uint32_t len)
     printf("[Client] %s%s\n", r.err == ERR_OK ? "" : "Not done: ", r.message);
 }
 
+/* The `logs` request being answered. */
+static struct
+{
+    uint32_t job_id;
+    bool got_text;   /* any output arrived for it */
+    char last_char;  /* the last byte printed, to end the line properly */
+} logs;
+
+/* A piece of the job's output: print it exactly as it is. No prompt: more may follow. */
+static void print_log_data(const uint8_t *p, uint32_t len)
+{
+    if (len <= sizeof(log_data_hdr_t)) return;
+    const uint8_t *text = p + sizeof(log_data_hdr_t);
+    size_t n = len - sizeof(log_data_hdr_t);
+    fwrite(text, 1, n, stdout);
+    fflush(stdout);
+    logs.got_text = true;
+    logs.last_char = (char)text[n - 1];
+}
+
+static void print_log_end(const uint8_t *p, uint32_t len)
+{
+    log_end_t e;
+    if (len != sizeof e) { puts("bad LOG_END"); return; }
+    memcpy(&e, p, sizeof e);
+    uint32_t id = ntohl(e.job_id);
+
+    if (e.err == ERR_NO_SUCH_JOB)
+        printf("[Client] No such job (%u).\n", id);
+    else if (e.err != ERR_OK)
+        printf("[Client] Could not read the logs of Job %u: %s\n", id, err_str(e.err));
+    else if (!logs.got_text)
+        printf("[Client] Job %u has not written anything yet.\n", id);
+    else if (logs.last_char != '\n')
+        puts("");                               /* the output stopped mid-line: end it */
+}
+
 /* Events arrive whenever the scheduler likes, so start on a fresh line. */
 static void print_event(const uint8_t *p, uint32_t len)
 {
@@ -132,7 +169,19 @@ static int run_command(int fd, char *line)
     if (!strcmp(cmd, "nodes"))
         return send_request(fd, MSG_NODES_REQ, NULL, 0);
 
-    if (!strcmp(cmd, "status") || !strcmp(cmd, "cancel")) {
+    if (!strcmp(cmd, "logs")) {
+        char *end = NULL;
+        unsigned long id = argc == 2 ? strtoul(argv[1], &end, 10) : 0;
+        if (id == 0 || *end || id > UINT32_MAX) {
+            puts("usage: logs <job_id>");
+        } else {
+            logs.job_id = (uint32_t)id;
+            logs.got_text = false;
+            logs.last_char = '\n';
+            logs_req_t rq = { .job_id = htonl((uint32_t)id), .follow = 0 };
+            return send_request(fd, MSG_LOGS_REQ, &rq, sizeof rq);
+        }
+    } else if (!strcmp(cmd, "status") || !strcmp(cmd, "cancel")) {
         char *end = NULL;
         unsigned long id = argc == 2 ? strtoul(argv[1], &end, 10) : 0;
         if (id == 0 || *end || id > UINT32_MAX) {
@@ -151,7 +200,7 @@ static int run_command(int fd, char *line)
             return send_request(fd, MSG_SUBMIT, &job, sizeof job);
         puts(err);
     } else if (!strcmp(cmd, "help")) {
-        puts("Commands: submit, status, cancel, nodes, help, exit");
+        puts("Commands: submit, status, cancel, logs, nodes, help, exit");
     } else {
         printf("Unknown command '%s'. Type 'help'.\n", cmd);
     }
@@ -195,6 +244,7 @@ client_exit_t client_run(int fd)
                 why = CLIENT_DISCONNECTED;
                 break;
             }
+            bool prompt_again = true;           /* log text arrives in pieces: prompt after the last one */
             if (hdr.type == MSG_NODES_RESP)
                 print_nodes(buf, hdr.length);
             else if (hdr.type == MSG_SUBMIT_RESP)
@@ -203,11 +253,17 @@ client_exit_t client_run(int fd)
                 print_status(buf, hdr.length);
             else if (hdr.type == MSG_GENERIC_RESP)
                 print_generic(buf, hdr.length);
+            else if (hdr.type == MSG_LOG_DATA) {
+                print_log_data(buf, hdr.length);
+                prompt_again = false;
+            } else if (hdr.type == MSG_LOG_END)
+                print_log_end(buf, hdr.length);
             else if (hdr.type == MSG_EVENT)
                 print_event(buf, hdr.length);
             else
                 log_line(CLIENT_LOG_TAG, "ignoring %s", msg_type_str(hdr.type));
-            show_prompt();
+            if (prompt_again)
+                show_prompt();
         }
     }
     free(buf);
