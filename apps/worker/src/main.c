@@ -54,12 +54,10 @@ int main(int argc, char **argv)
     log_line(tag, "Registered successfully. ID: %u. Capacity: %u Cores, %uMB RAM, %u GPU.",
              wid, caps.cores, caps.ram_mb, caps.gpus);
 
-    /* Keep the connection open; ignore anything the scheduler sends. Exit when it closes. */
-    msg_hdr_t hdr;
-    char buf[4096];
-    while (recv_msg(fd, &hdr, buf, sizeof buf) >= 0)
-        ;
-    log_line(tag, "Scheduler connection closed. Exiting.");
+    worker_ctx_t ctx;
+    ctx_init(&ctx, fd, wid);
+    worker_loop(&ctx);                   /* returns when the scheduler goes away */
+    ctx_free(&ctx);
     close(fd);
     return 0;
 }
