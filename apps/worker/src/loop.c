@@ -3,6 +3,7 @@
 #include "log.h"
 #include <poll.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Read one message from the scheduler. 0 = keep going, -1 = connection gone.
    (*heard is set to `now` first, so any message counts as a sign of life.) */
@@ -22,6 +23,8 @@ static int on_message(worker_ctx_t *w, time_t now, time_t *heard)
         kill_job_t k;
         memcpy(&k, buf, sizeof k);
         job_kill(w, ntohl(k.job_id), k.reason);
+    } else if (hdr.type == MSG_DRAIN_ACK) {
+        log_line(w->tag, "The scheduler knows: no new jobs will come.");
     } else if (hdr.type != MSG_HEARTBEAT_ACK) {      /* acks arrive every 2 s: no log line */
         log_line(w->tag, "ignoring %s (%u bytes)", msg_type_str(hdr.type), hdr.length);
     }
@@ -45,20 +48,68 @@ static int send_heartbeat(worker_ctx_t *w)
     return send_msg2(w->fd, MSG_HEARTBEAT, 0, &hb, sizeof hb, jobs, (uint32_t)(n * sizeof jobs[0]));
 }
 
+/* Start draining: tell the scheduler to stop sending jobs. The worker keeps running
+   (heartbeats, output, results) until its last job is done. */
+static void start_drain(worker_ctx_t *w)
+{
+    if (w->draining) {
+        log_line(w->tag, "Already draining.");
+        return;
+    }
+    w->draining = true;
+    log_line(w->tag, "Draining initiated locally.");
+    if (w->njobs > 0)
+        log_line(w->tag, "Waiting for %zu running job(s) to finish...", w->njobs);
+    send_msg(w->fd, MSG_DRAIN_NOTIFY, 0, NULL, 0);   /* if it fails, the loop notices the dead socket */
+}
+
+/* One byte typed on stdin; at the end of a line, run it. Returns -1 at end of input. */
+static int on_stdin(worker_ctx_t *w)
+{
+    char ch;
+    if (read(STDIN_FILENO, &ch, 1) <= 0)
+        return -1;
+    if (ch != '\n') {
+        if (w->admin_len < sizeof w->admin_line - 1)
+            w->admin_line[w->admin_len++] = ch;
+        return 0;
+    }
+
+    w->admin_line[w->admin_len] = '\0';
+    w->admin_len = 0;
+    char *cmd = w->admin_line;
+    while (*cmd == ' ' || *cmd == '\t') cmd++;
+    for (char *e = cmd + strlen(cmd); e > cmd && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'); ) *--e = '\0';
+
+    if (strcmp(cmd, "drain") == 0)
+        start_drain(w);
+    else if (*cmd)
+        log_line(w->tag, "Unknown command '%s'. The only one is: drain", cmd);
+    return 0;
+}
+
 /* The poll timeout doubles as the tick: heartbeats, time limits, fresh output
    and finished children are looked at at least every OUTPUT_POLL_MS, whether
    or not the scheduler said anything. */
-void worker_loop(worker_ctx_t *w)
+loop_result_t worker_loop(worker_ctx_t *w)
 {
-    struct pollfd pf = { .fd = w->fd, .events = POLLIN };
+    /* [0] the scheduler, [1] the admin's keyboard. Once stdin ends (a pipe closed, or
+       /dev/null) it is dropped from the set: end of input is not a request to drain. */
+    struct pollfd pf[2] = { { .fd = w->fd, .events = POLLIN },
+                            { .fd = STDIN_FILENO, .events = POLLIN } };
     time_t last_beat = 0;                   /* 0: the first heartbeat goes out at once */
     time_t last_heard = time(NULL);         /* last time the scheduler said anything */
 
     for (;;) {
-        int n = poll(&pf, 1, OUTPUT_POLL_MS);
+        int n = poll(pf, 2, OUTPUT_POLL_MS);
         time_t now = time(NULL);
-        if (n > 0 && on_message(w, now, &last_heard) < 0)
-            break;
+        if (n > 0 && (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) && on_message(w, now, &last_heard) < 0)
+            return LOOP_CONNECTION_ENDED;
+        if (n > 0 && pf[1].fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP)) && on_stdin(w) < 0)
+            pf[1].fd = -1;
+
+        if (drain_signalled && !w->draining)    /* Ctrl+C: handled exactly like `drain` */
+            start_drain(w);
 
         /* A scheduler that stops answering (frozen, unplugged) never closes the
            socket. Every heartbeat is acknowledged, so silence for as long as the
@@ -66,17 +117,22 @@ void worker_loop(worker_ctx_t *w)
         if (now - last_heard >= SCHED_SILENCE_TIMEOUT_SEC) {
             log_line(w->tag, "No word from the scheduler for %d s, assuming it is gone.",
                      SCHED_SILENCE_TIMEOUT_SEC);
-            break;
+            return LOOP_CONNECTION_ENDED;
         }
 
         if (now - last_beat >= HEARTBEAT_INTERVAL_SEC) {
             if (send_heartbeat(w) < 0)
-                break;
+                return LOOP_CONNECTION_ENDED;
             last_beat = now;
         }
 
         jobs_tick(w);
-        jobs_reap(w);
+        jobs_reap(w);                       /* sends each finished job's last output and result */
+
+        if (w->draining && w->njobs == 0) { /* everything is done and reported: leave */
+            log_line(w->tag, "Drain complete (0 active jobs). Exiting gracefully.");
+            send_msg(w->fd, MSG_BYE, 0, NULL, 0);
+            return LOOP_DRAINED;
+        }
     }
-    log_line(w->tag, "Scheduler connection ended.");
 }

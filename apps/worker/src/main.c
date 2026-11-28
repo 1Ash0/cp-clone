@@ -16,13 +16,20 @@ int main(int argc, char **argv)
 
     job_user_t user;
     if (isolation_init(&user) < 0) return 1;     /* also prints the not-root warning */
+    drain_install_sigint();                      /* Ctrl+C = drain, like typing `drain` */
 
     /* A worker that loses its scheduler starts over as a brand new worker:
        discovery, connect, register (new ID). Before the very first
        registration, though, a failure is a startup error: report it and quit. */
     int registered_once = 0;
     for (;;) {
+        if (drain_signalled) {                   /* asked to drain while there was no scheduler */
+            log_line("WORKER", "Drain requested and no jobs to finish. Exiting.");
+            return 0;
+        }
         session_result_t result = worker_session(&cfg, &user);
+        if (result == SESSION_DRAINED)
+            return 0;                            /* drained and said goodbye: the worker is done */
         if (result == SESSION_LOST) {
             registered_once = 1;
             log_line("WORKER", "Looking for the scheduler again, to register as a new worker...");

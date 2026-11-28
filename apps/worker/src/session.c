@@ -13,6 +13,21 @@ static void set_rcv_timeout(int fd, int sec)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 }
 
+/* Close the connection after BYE without losing it. close() with unread data still
+ * in our receive queue (an acknowledgement the scheduler sent a moment ago) makes TCP
+ * send a reset, and a reset can throw away the BYE the scheduler has not read yet. So:
+ * announce that we are done sending, read until the scheduler closes its side (it does
+ * as soon as it has read the BYE), and only then close. */
+static void close_politely(int fd)
+{
+    shutdown(fd, SHUT_WR);
+    set_rcv_timeout(fd, 2);                  /* never wait for long on a scheduler that went quiet */
+    char scrap[256];
+    while (recv(fd, scrap, sizeof scrap, 0) > 0)
+        ;
+    close(fd);
+}
+
 session_result_t worker_session(const worker_cfg_t *cfg, const job_user_t *user)
 {
     /* Discovery first; the command-line address only if every retry failed. */
@@ -49,7 +64,12 @@ session_result_t worker_session(const worker_cfg_t *cfg, const job_user_t *user)
              wid, caps.cores, caps.ram_mb, caps.gpus);
     log_line(ctx.tag, "Heartbeat active. Waiting for jobs...");
 
-    worker_loop(&ctx);                                   /* returns when the connection ends */
+    if (worker_loop(&ctx) == LOOP_DRAINED) {             /* a clean exit: nothing left to kill or rescue */
+        ctx_free(&ctx);
+        close_politely(fd);
+        return SESSION_DRAINED;
+    }
+    log_line(ctx.tag, "Scheduler connection ended.");
 
     int killed = jobs_kill_all(&ctx);
     log_line(ctx.tag, "Lost the scheduler. Killed %d running job(s).", killed);

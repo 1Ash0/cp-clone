@@ -2,6 +2,7 @@
 #define WORKER_H
 
 #include <stdbool.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -56,6 +57,9 @@ typedef struct {
     int            fd;       /* connection to the scheduler */
     char           tag[32];  /* "WORKER 1001", for log lines */
     job_user_t     user;
+    bool           draining; /* told the scheduler to stop sending jobs; leaves when idle */
+    char           admin_line[64]; /* what the admin has typed on stdin so far */
+    size_t         admin_len;
     running_job_t *jobs;
     size_t         njobs, cjobs;
 } worker_ctx_t;
@@ -90,11 +94,21 @@ void jobs_reap(worker_ctx_t *w);                         /* finished children ->
 
 int  jobs_kill_all(worker_ctx_t *w);                     /* SIGKILL, reap and clean up every job; returns how many */
 
-/* loop.c: poll the scheduler socket and reap children until the scheduler goes away. */
-void worker_loop(worker_ctx_t *w);
+/* drain.c: Ctrl+C means "drain": stop taking jobs, finish the ones we have, leave. */
+extern volatile sig_atomic_t drain_signalled;
+void drain_install_sigint(void);
+
+/* loop.c: poll the scheduler socket (and stdin, for the `drain` command), run the
+   heartbeat and reap children, until the connection ends or a drain is complete. */
+typedef enum {
+    LOOP_CONNECTION_ENDED,   /* the scheduler went away */
+    LOOP_DRAINED             /* drained: every job finished, the scheduler was told goodbye */
+} loop_result_t;
+loop_result_t worker_loop(worker_ctx_t *w);
 
 /* session.c: one life of the worker as seen by one scheduler connection. */
 typedef enum {
+    SESSION_DRAINED,     /* drained and said goodbye: the worker is done */
     SESSION_LOST,        /* registered, served jobs, then the connection ended */
     SESSION_FAILED,      /* found the scheduler but could not connect or register */
     SESSION_NO_ADDRESS   /* discovery failed and there is no fallback address */
