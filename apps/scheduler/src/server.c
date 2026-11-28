@@ -191,9 +191,48 @@ static int handle_register(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return conn_send(c, MSG_REGISTER_RESP, hdr->req_id, &resp, sizeof resp);
 }
 
+static int handle_login(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                        const uint8_t *payload, time_t now)
+{
+    (void)s;
+    (void)now;
+    login_resp_t resp;
+    memset(&resp, 0, sizeof resp);
+
+    if (c->role != ROLE_UNKNOWN || hdr->length != sizeof(login_t))
+    {
+        log_line(SCHED_LOG_TAG, "%s: bad or duplicate LOGIN, closing", c->peer_str);
+        return -1;
+    }
+
+    /* The name arrives as a fixed 32-byte field, so terminate it ourselves. */
+    char name[MAX_USERNAME];
+    memcpy(name, payload, sizeof name);
+    name[MAX_USERNAME - 1] = '\0';
+
+    if (!username_valid(name))
+    {
+        log_line(SCHED_LOG_TAG, "%s: rejected username", c->peer_str);
+        resp.err = ERR_BAD_USERNAME;
+        snprintf(resp.message, sizeof resp.message,
+                 "Username must be 1-%d letters, digits, '_' or '-'", MAX_USERNAME - 1);
+        conn_send(c, MSG_LOGIN_RESP, hdr->req_id, &resp, sizeof resp);
+        return -1;
+    }
+
+    c->role = ROLE_CLIENT;
+    snprintf(c->username, sizeof c->username, "%s", name);
+    log_line(SCHED_LOG_TAG, "Client '%s' connected from %s", c->username, c->peer_str);
+
+    resp.err = ERR_OK;
+    snprintf(resp.message, sizeof resp.message, "Welcome, %s", c->username);
+    return conn_send(c, MSG_LOGIN_RESP, hdr->req_id, &resp, sizeof resp);
+}
+
 /* Indexed by msg_type_t. NULL = known type, not implemented yet. */
 static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_REGISTER] = handle_register,
+    [MSG_LOGIN] = handle_login,
 };
 
 static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,

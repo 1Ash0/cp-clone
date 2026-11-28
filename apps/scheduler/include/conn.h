@@ -34,7 +34,8 @@ typedef struct conn
     struct sockaddr_in peer;
     char peer_str[32]; /* "ip:port" */
 
-    uint32_t worker_id; /* valid when role == ROLE_WORKER */
+    uint32_t worker_id;          /* valid when role == ROLE_WORKER */
+    char username[MAX_USERNAME]; /* valid when role == ROLE_CLIENT */
     bool dead;          /* marked for closing at the end of the loop pass */
 } conn_t;
 

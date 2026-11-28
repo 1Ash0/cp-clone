@@ -257,3 +257,19 @@ const char *msg_type_str(uint16_t t)
     }
 }
 #undef CASE
+
+int username_valid(const char *name)
+{
+    size_t n = strnlen(name, MAX_USERNAME);
+    if (n == 0 || n >= MAX_USERNAME)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        char ch = name[i];
+        int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                 (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+        if (!ok)
+            return 0;
+    }
+    return 1;
+}

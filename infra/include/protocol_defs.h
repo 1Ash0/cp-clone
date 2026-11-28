@@ -596,3 +596,7 @@ const char *job_state_str(job_state_t s);
 const char *worker_state_str(worker_state_t s);
 const char *msg_type_str(uint16_t type);
 const char *err_str(err_code_t e);
+
+/* Usernames are 1..MAX_USERNAME-1 chars of [A-Za-z0-9_-]. Shared so the
+ * client and the scheduler apply exactly the same rule. Returns 1 or 0. */
+int username_valid(const char *name);
