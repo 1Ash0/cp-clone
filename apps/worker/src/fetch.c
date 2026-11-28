@@ -18,6 +18,11 @@ struct pending_job
     char part[320];     /* the half-received file, inside the cache folder */
     sha1_t sha;
     uint64_t received;
+    bool want_binary;   /* still waiting for the program */
+    bool want_ckpt;     /* still waiting for the checkpoint it resumes from */
+    char program[320];  /* where the program is, once it is here ("" for a PATH command) */
+    uint8_t *ckpt;      /* the checkpoint that arrived */
+    uint32_t ckpt_size, ckpt_number;
 };
 
 static struct pending_job *find_pending(worker_ctx_t *w, uint32_t job_id)
@@ -35,6 +40,7 @@ static void drop_pending(worker_ctx_t *w, struct pending_job *p)
         close(p->fd);
         unlink(p->part);
     }
+    free(p->ckpt);
     *p = w->pending[--w->npending];
 }
 
@@ -54,12 +60,33 @@ static struct pending_job *add_pending(worker_ctx_t *w, const assign_job_t *a)
     return p;
 }
 
+/* Start the job if it has everything it was waiting for (its program, its checkpoint). */
+static void start_if_ready(worker_ctx_t *w, struct pending_job *p)
+{
+    if (p->want_binary || p->want_ckpt)
+        return;
+    assign_job_t a = p->a;
+    char program[sizeof p->program];
+    memcpy(program, p->program, sizeof program);
+    ckpt_in_t resume = { .data = p->ckpt, .size = p->ckpt_size, .number = p->ckpt_number };
+    job_start(w, &a, program[0] ? program : NULL, p->ckpt ? &resume : NULL);
+    drop_pending(w, p);                                     /* job_start forked: the child has its own copy of the bytes */
+}
+
 void job_assigned(worker_ctx_t *w, const assign_job_t *a)
 {
     uint32_t id = ntohl(a->job_id);
+    bool resuming = a->has_checkpoint != 0;                 /* CHECKPOINT_PUSH is right behind this message */
+
+    struct pending_job *p = add_pending(w, a);              /* a job waits here only if it has to */
+    if (!p) {
+        worker_send_result(w, id, a->attempt, END_START_FAILED, "Out of memory");
+        return;
+    }
+    p->want_ckpt = resuming;
 
     if (a->binary_mode == BIN_PATH_COMMAND) {               /* ls, python3...: found in PATH */
-        job_start(w, a, NULL);
+        start_if_ready(w, p);
         return;
     }
 
@@ -67,25 +94,46 @@ void job_assigned(worker_ctx_t *w, const assign_job_t *a)
         const char *cached = cache_find(a->hash);
         if (cached) {
             log_line(w->tag, "Job %u: program %.8s... is in the cache", id, a->hash);
-            job_start(w, a, cached);
+            snprintf(p->program, sizeof p->program, "%s", cached);
+            start_if_ready(w, p);
             return;
         }
         /* It is not here after all (deleted, evicted): ask for the file. This is not a failed
            attempt: the job has not started. */
         log_line(w->tag, "Job %u: program %.8s... is not in the cache, asking for it", id, a->hash);
-        if (!add_pending(w, a)) {
-            worker_send_result(w, id, a->attempt, END_START_FAILED, "Out of memory");
-            return;
-        }
+        p->want_binary = true;
         need_binary_t need = { .job_id = a->job_id };
         memcpy(need.hash, a->hash, sizeof need.hash);
         send_msg(w->fd, MSG_NEED_BINARY, 0, &need, sizeof need);
         return;
     }
 
-    /* BIN_FILE_FOLLOWS: the chunks come next. */
-    if (!add_pending(w, a))
-        worker_send_result(w, id, a->attempt, END_START_FAILED, "Out of memory");
+    p->want_binary = true;                                  /* BIN_FILE_FOLLOWS: the chunks come next */
+}
+
+/* CHECKPOINT_PUSH: what the job saved last time. It starts from it. */
+void checkpoint_pushed(worker_ctx_t *w, const uint8_t *payload, uint32_t len)
+{
+    checkpoint_hdr_t h;
+    if (len < sizeof h) return;
+    memcpy(&h, payload, sizeof h);
+    uint32_t id = ntohl(h.job_id), size = len - (uint32_t)sizeof h;
+    struct pending_job *p = find_pending(w, id);
+    if (!p || !p->want_ckpt || size > MAX_CHECKPOINT_BYTES) return;
+
+    p->ckpt = malloc(size ? size : 1);                      /* an empty checkpoint is still one */
+    if (!p->ckpt) {
+        uint8_t attempt = p->a.attempt;
+        drop_pending(w, p);
+        worker_send_result(w, id, attempt, END_START_FAILED, "Out of memory");
+        return;
+    }
+    memcpy(p->ckpt, payload + sizeof h, size);
+    p->ckpt_size = size;
+    p->ckpt_number = ntohl(h.number);
+    p->want_ckpt = false;
+    log_line(w->tag, "Job %u: received its checkpoint #%u (%u bytes)", id, p->ckpt_number, size);
+    start_if_ready(w, p);
 }
 
 /* Tell the scheduler everything that is in the cache now. */
@@ -123,11 +171,13 @@ static void finish(worker_ctx_t *w, struct pending_job *p)
     memcpy(program, a.command, sizeof program);
     program[sizeof program - 1] = '\0';
     const char *stored = cache_store(part, program, a.hash, got);
-    drop_pending(w, p);
     if (!stored) {
+        drop_pending(w, p);
         worker_send_result(w, id, a.attempt, END_START_FAILED, "Could not store the program in the cache");
         return;
     }
+    snprintf(p->program, sizeof p->program, "%s", stored);
+    p->want_binary = false;
     log_line(w->tag, "Job %u: received %llu bytes, stored as %s", id, (unsigned long long)got, stored);
 
     /* The new program may have pushed the folder over its limit: delete the least recently
@@ -135,7 +185,7 @@ static void finish(worker_ctx_t *w, struct pending_job *p)
        say "you already have it" about something that is gone. */
     if (cache_evict(a.hash) > 0)
         report_cache(w);
-    job_start(w, &a, stored);
+    start_if_ready(w, p);
 }
 
 void binary_chunk(worker_ctx_t *w, const uint8_t *payload, uint32_t len)

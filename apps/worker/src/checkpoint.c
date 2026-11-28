@@ -50,6 +50,10 @@ void job_checkpoint_poll(worker_ctx_t *w, running_job_t *j)
         return;
     }
     j->ckpt_seen = now;                             /* remembered even if we refuse it below: no log spam */
+    if (st.st_mtime == CKPT_PLACED_MTIME) {         /* the one we put there ourselves: the scheduler has it */
+        close(fd);
+        return;
+    }
 
     if (st.st_size > MAX_CHECKPOINT_BYTES) {
         log_line(w->tag, "Job %u: its checkpoint is %lld bytes, over the %d byte limit: ignored",

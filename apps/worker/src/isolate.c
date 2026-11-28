@@ -45,7 +45,8 @@ static void limit(int resource, rlim_t soft, rlim_t hard, const char *name)
 }
 
 void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb,
-                   const char *program_src, const char *program_name, char *exec_path, size_t exec_cap)
+                   const char *program_src, const char *program_name, char *exec_path, size_t exec_cap,
+                   const ckpt_in_t *resume)
 {
     char dir[64];
     snprintf(dir, sizeof dir, JOB_DIR_FMT, job_id);
@@ -96,6 +97,14 @@ void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint
           user. If a saved checkpoint was put there for us (a job that starts again), that
           file is handed over too. The job learns the path from OSN_CHECKPOINT_DIR. */
     if (mkdir(JOB_CKPT_SUBDIR, 0755) < 0 && errno != EEXIST) die("create the checkpoint directory");
+    if (resume) {
+        int cfd = open(JOB_CKPT_SUBDIR "/" JOB_CKPT_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+        if (cfd < 0 || (resume->size && write(cfd, resume->data, resume->size) != (ssize_t)resume->size))
+            die("write the saved checkpoint");
+        close(cfd);
+        struct timespec marked[2] = { { CKPT_PLACED_MTIME, 0 }, { CKPT_PLACED_MTIME, 0 } };
+        utimensat(AT_FDCWD, JOB_CKPT_SUBDIR "/" JOB_CKPT_FILE, marked, AT_SYMLINK_NOFOLLOW);
+    }
     if (u->drop) {
         if (lchown(JOB_CKPT_SUBDIR, u->uid, u->gid) < 0) die("chown the checkpoint directory");
         if (lchown(JOB_CKPT_SUBDIR "/" JOB_CKPT_FILE, u->uid, u->gid) < 0 && errno != ENOENT)

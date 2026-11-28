@@ -45,6 +45,17 @@ typedef struct {
     off_t  size;
 } ckpt_stamp_t;
 
+/* A checkpoint a job starts from (saved by an earlier run, sent by the scheduler). */
+typedef struct {
+    const uint8_t *data;
+    uint32_t       size;
+    uint32_t       number;
+} ckpt_in_t;
+
+/* The saved file is put in place with this modification time, so the poller can tell it from
+   one the job saves itself (that has a real, current time) and does not send it back. */
+#define CKPT_PLACED_MTIME 1
+
 /* One job the worker has forked and not yet reaped. */
 typedef struct {
     uint32_t job_id;
@@ -94,7 +105,8 @@ int  isolation_init(job_user_t *u);   /* warns if not root, looks up "nobody"; -
    and its path is written to exec_path), drop to nobody, rlimits. On failure it
    writes the reason to output.log and exits with SETUP_FAILED_EXIT. */
 void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb,
-                   const char *program_src, const char *program_name, char *exec_path, size_t exec_cap);
+                   const char *program_src, const char *program_name, char *exec_path, size_t exec_cap,
+                   const ckpt_in_t *resume);
 
 /* output.c: what the job wrote, and its leftovers. */
 void job_output_flush(worker_ctx_t *w, running_job_t *j, int max_chunks); /* new output.log bytes -> JOB_OUTPUT */
@@ -119,6 +131,7 @@ size_t cache_count(void);
 /* fetch.c: jobs whose program has to arrive before they can start. */
 void job_assigned(worker_ctx_t *w, const assign_job_t *a);        /* ASSIGN_JOB, whatever the binary mode */
 void binary_chunk(worker_ctx_t *w, const uint8_t *payload, uint32_t len);  /* BINARY_CHUNK */
+void checkpoint_pushed(worker_ctx_t *w, const uint8_t *payload, uint32_t len); /* CHECKPOINT_PUSH: the job starts from it */
 bool pending_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason);       /* true if it was still waiting for its program */
 void pending_clear(worker_ctx_t *w);                              /* drop every waiting job and its half download */
 
@@ -128,8 +141,10 @@ void job_checkpoint_poll(worker_ctx_t *w, running_job_t *j);   /* new checkpoint
 /* run.c: starting jobs and reporting how they ended. */
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);
 void ctx_free(worker_ctx_t *w);
-void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path); /* fork + exec, sends JOB_STARTED;
-                                                                                    program_path: the cached copy to run, or NULL for a PATH command */
+void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path, const ckpt_in_t *resume);
+                                                         /* fork + exec, sends JOB_STARTED; program_path: the cached copy
+                                                            to run, or NULL for a PATH command; resume: a checkpoint to
+                                                            start from, or NULL */
 void worker_send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt, uint8_t reason, const char *diagnosis); /* a job that never started */
 size_t jobs_telemetry(const worker_ctx_t *w, job_telemetry_t *out, size_t max); /* latest figures, for the heartbeat */
 void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason); /* the scheduler said so: SIGKILL the job */

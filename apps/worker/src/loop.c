@@ -21,6 +21,8 @@ static int on_message(worker_ctx_t *w, time_t now, time_t *heard)
         job_assigned(w, &a);                            /* starts now, or when its program has arrived */
     } else if (hdr.type == MSG_BINARY_CHUNK) {
         binary_chunk(w, buf, hdr.length);
+    } else if (hdr.type == MSG_CHECKPOINT_PUSH) {
+        checkpoint_pushed(w, buf, hdr.length);
     } else if (hdr.type == MSG_KILL_JOB && hdr.length == sizeof(kill_job_t)) {
         kill_job_t k;
         memcpy(&k, buf, sizeof k);
