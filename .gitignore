@@ -98,3 +98,5 @@ cscope.*
 *.tmp
 *.bak
 .env
+# Windows download markers
+*:Zone.Identifier
