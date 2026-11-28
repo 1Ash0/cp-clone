@@ -27,6 +27,13 @@ typedef struct
     uint32_t req_id; /* the request it answers: every frame carries it */
 } follow_t;
 
+/* A skipped job and the job looked at instead, remembered so a skip is logged once. */
+typedef struct
+{
+    uint32_t skipped, favored;
+} skip_pair_t;
+#define MAX_SKIP_PAIRS 128
+
 typedef struct sched
 {
     sched_algo_t algo;
@@ -53,6 +60,10 @@ typedef struct sched
     cron_t *crons; /* templates, cancelled ones included (ids are never reused) */
     size_t ncrons, ccrons;
     uint32_t next_cron_id; /* starts at CRON_ID_FIRST */
+
+    /* quota skips of the previous and the current pass (see quota.c) */
+    skip_pair_t skips_before[MAX_SKIP_PAIRS], skips_now[MAX_SKIP_PAIRS];
+    size_t nskips_before, nskips_now;
 
     uint64_t next_conn_serial;
     time_t last_tick;

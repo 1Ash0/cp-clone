@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "log.h"
+#include "quota.h"
 
 /* Can this worker take the job right now? */
 static bool fits(const worker_t *w, const job_t *j)
@@ -182,11 +183,16 @@ static int by_order(const void *pa, const void *pb)
 
 /* Step 1 of the pass: the QUEUED jobs (WAITING ones are ignored), in the
  * order they will be tried. Returns NULL if out of memory; free() it. */
-static entry_t *order_queue(const sched_t *s, time_t now, size_t *count)
+static job_t **order_queue(const sched_t *s, time_t now, size_t *count)
 {
     entry_t *list = malloc((s->njobs ? s->njobs : 1) * sizeof *list);
-    if (!list)
+    job_t **jobs = malloc((s->njobs ? s->njobs : 1) * sizeof *jobs);
+    if (!list || !jobs)
+    {
+        free(list);
+        free(jobs);
         return NULL;
+    }
 
     size_t n = 0;
     for (size_t i = 0; i < s->njobs; i++)
@@ -196,8 +202,12 @@ static entry_t *order_queue(const sched_t *s, time_t now, size_t *count)
             list[n++] = (entry_t){j, s->algo == ALGO_PRIORITY ? effective_prio(j, now) : 0};
     }
     qsort(list, n, sizeof *list, by_order);
+
+    for (size_t i = 0; i < n; i++) /* the ranks did their job: keep just the order */
+        jobs[i] = list[i].job;
+    free(list);
     *count = n;
-    return list;
+    return jobs;
 }
 
 /* The whole scheduling pass, in one place: order the queue, then for each
@@ -206,7 +216,8 @@ static entry_t *order_queue(const sched_t *s, time_t now, size_t *count)
 void sched_pass(sched_t *s, time_t now)
 {
     size_t n = 0;
-    entry_t *queue = order_queue(s, now, &n);
+    quota_pass_begin(s);
+    job_t **queue = order_queue(s, now, &n);
     if (!queue)
     {
         log_line(SCHED_LOG_TAG, "Out of memory in the scheduling pass");
@@ -215,9 +226,21 @@ void sched_pass(sched_t *s, time_t now)
 
     for (size_t i = 0; i < n; i++)
     {
-        job_t *j = queue[i].job;
+        job_t *j = queue[i];
+        if (j->state != JOB_QUEUED)
+            continue; /* started earlier in this very pass */
 
-        /* (the preempted-job hold and the user quota checks go here) */
+        /* (the preempted-job hold goes here) */
+
+        /* User quota: a user holding more than half the cluster's cores gives way to
+         * another user's waiting job, even a lower-priority one. Skipping is not
+         * failing to find a worker, so even FIFO moves on to the next job. */
+        const job_t *favored;
+        if (quota_skips(s, j, queue, n, &favored))
+        {
+            quota_note_skip(s, j, favored);
+            continue;
+        }
 
         choice_t choice;
         worker_t *w = pick_worker(s, j, &choice);
