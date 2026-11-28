@@ -211,8 +211,30 @@ static void test_eviction_keeps_going_until_it_fits(void)
     puts("ok  eviction: it goes on until the folder fits again");
 }
 
+static void test_a_relative_folder_becomes_absolute(void)
+{
+    /* The default folder is "cache", relative to where the worker was started. A job's child
+       process changes directory before it copies its program, so every path handed out must
+       be absolute. */
+    char rel[64];
+    snprintf(rel, sizeof rel, "cachetest_rel_%d", (int)getpid());
+    CHECK(cache_init_at(rel, 1 << 20) == 0);
+
+    char part[300];
+    CHECK(cache_part_path(H1, 1, part, sizeof part) == 0);
+    write_file(part, 10, 'x');
+    const char *at = cache_store(part, "prog", H1, 10);
+    CHECK(at != NULL && at[0] == '/');
+    CHECK(access(at, F_OK) == 0);
+
+    unlink(at);
+    rmdir(rel);
+    puts("ok  cache: a relative cache folder is turned into an absolute path");
+}
+
 int main(void)
 {
+    test_a_relative_folder_becomes_absolute();
     test_least_recently_used_goes_first();
     test_evicted_file_is_really_deleted();
     test_just_stored_and_pinned_programs_are_safe();

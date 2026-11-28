@@ -135,6 +135,12 @@ int cache_init_at(const char *dir, uint64_t limit_bytes)
         log_line("WORKER", "ERROR: cannot create the cache folder '%s': %s", dir, strerror(errno));
         return -1;
     }
+
+    /* Always work with the absolute path: a job's child process changes into the job's own
+       directory before it copies its program, and a relative "cache/..." would be lost there. */
+    char absolute[sizeof cache.dir];
+    if (realpath(dir, absolute))
+        snprintf(cache.dir, sizeof cache.dir, "%s", absolute);
     scan_folder();
     return 0;
 }
