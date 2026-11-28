@@ -1,5 +1,6 @@
 #include "worker.h"
 #include "protocol_defs.h"
+#include "discover.h"
 #include "net.h"
 #include "log.h"
 #include <signal.h>
@@ -25,16 +26,17 @@ int main(int argc, char **argv)
     job_user_t user;
     if (isolation_init(&user) < 0) return 1;     /* also prints the not-root warning */
 
-    /* TODO(discovery): try UDP first; fallback is the only path for now */
-    if (!cfg.have_fallback) {
-        log_line("WORKER", "ERROR: no scheduler address given and discovery is not implemented yet");
+    /* Discovery first; the command-line address only if every retry failed. */
+    char ip[64];
+    uint16_t port;
+    if (locate_scheduler("WORKER", ROLE_WORKER, cfg.discovery_port,
+                         cfg.have_fallback ? cfg.ip : NULL, cfg.port, ip, sizeof ip, &port) < 0)
         return 1;
-    }
 
-    log_line("WORKER", "Connecting to scheduler at %s:%u...", cfg.ip, cfg.port);
-    int fd = tcp_connect(cfg.ip, cfg.port);
+    log_line("WORKER", "Connecting to scheduler at %s:%u...", ip, port);
+    int fd = tcp_connect(ip, port);
     if (fd < 0) {
-        log_line("WORKER", "ERROR: cannot connect to scheduler at %s:%u", cfg.ip, cfg.port);
+        log_line("WORKER", "ERROR: cannot connect to scheduler at %s:%u", ip, port);
         return 1;
     }
 
