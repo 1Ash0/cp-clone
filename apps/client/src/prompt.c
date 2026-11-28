@@ -94,6 +94,14 @@ static void print_status(const uint8_t *p, uint32_t len)
         printf("- Page Faults: %llu\n", (unsigned long long)unpack64(r.page_faults));
         printf("- CPU Time: %.1fs\n", (double)unpack64(r.cpu_time_ms) / 1000.0);
     }
+    if (r.state == JOB_WAITING) {
+        printf("[Job %u] Waiting on:", id);
+        for (unsigned i = 0; i < r.n_waiting_on; i++)
+            printf("%s Job %u", i ? "," : "", ntohl(r.waiting_on[i]));
+        if (ntohl(r.waiting_total) > r.n_waiting_on)
+            printf(", and %u more", ntohl(r.waiting_total) - r.n_waiting_on);
+        puts("");
+    }
     if (worker) printf("[Job %u] Assigned to: Worker %u\n", id, worker);
     else        printf("[Job %u] Assigned to: None\n", id);
     if (r.reason[0]) printf("[Job %u] Reason: %s\n", id, r.reason);

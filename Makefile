@@ -123,7 +123,7 @@ TOOLS_SRC := $(wildcard tests/tools/*.c)
 TOOLS_BIN := $(patsubst tests/tools/%.c,tests/bin/tools/%,$(TOOLS_SRC))
 
 # -MMD/-MP are dropped here: they would write stray .d files next to the binary.
-tests/bin/unit/%: tests/unit/%.c $(INFRA_OBJ) $(SCHEDULER_LIB_OBJ) $(CLIENT_LIB_OBJ)
+tests/bin/unit/%: tests/unit/%.c $(wildcard tests/unit/*.h) $(INFRA_OBJ) $(SCHEDULER_LIB_OBJ) $(CLIENT_LIB_OBJ)
 	@mkdir -p $(@D)
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $(UNIT_INC) -o $@ $< $(INFRA_OBJ) $(SCHEDULER_LIB_OBJ) $(CLIENT_LIB_OBJ) $(LDFLAGS) $(LDLIBS)
  

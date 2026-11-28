@@ -36,6 +36,7 @@ static inline int open_pair(conn_t **conn_out)
     conn_t *c = conn_new(sv[0], NULL, 1);
     s.conns = realloc(s.conns, (s.nconns + 1) * sizeof *s.conns);
     s.conns[s.nconns++] = c;
+    s.cconns = s.nconns; /* the scheduler's own code grows these tables by capacity: keep it right */
     *conn_out = c;
     return sv[1];
 }
@@ -50,6 +51,7 @@ static inline worker_t *add_worker(uint32_t cores, uint32_t ram)
     w->conn->worker_id = w->id;
     s.workers = realloc(s.workers, (s.nworkers + 1) * sizeof *s.workers);
     s.workers[s.nworkers++] = w;
+    s.cworkers = s.nworkers;
     return w;
 }
 
@@ -89,6 +91,7 @@ static inline job_t *add_job(uint32_t cores, uint32_t ram)
     j->prio = 2;
     s.jobs = realloc(s.jobs, (s.njobs + 1) * sizeof *s.jobs);
     s.jobs[s.njobs++] = j;
+    s.cjobs = s.njobs;
     return j;
 }
 

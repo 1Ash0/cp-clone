@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "deps.h"
 #include "log.h"
 #include "logs.h"
 
@@ -29,7 +30,7 @@ static size_t count_waiting(const sched_t *s)
     return n;
 }
 
-static job_t *add_job(sched_t *s, time_t now)
+static job_t *add_job(sched_t *s, time_t now, job_state_t initial)
 {
     if (s->njobs == s->cjobs)
     {
@@ -43,14 +44,14 @@ static job_t *add_job(sched_t *s, time_t now)
     job_t *j = malloc(sizeof *j);
     if (!j)
         return NULL;
-    job_init(j, s->next_job_id++, JOB_QUEUED, now);
+    job_init(j, s->next_job_id++, initial, now);
     s->jobs[s->njobs++] = j;
     return j;
 }
 
 /* ---------- SUBMIT ---------- */
 
-static void reply_submit(conn_t *c, uint32_t req_id, err_code_t err,
+static void reply_submit(const sched_t *s, conn_t *c, uint32_t req_id, err_code_t err,
                          const job_t *j, const char *text)
 {
     submit_resp_t r;
@@ -60,6 +61,15 @@ static void reply_submit(conn_t *c, uint32_t req_id, err_code_t err,
     {
         r.id = htonl(j->id);
         r.state = j->state;
+        if (j->state == JOB_WAITING)
+        {
+            uint32_t pending[MAX_DEPS];
+            size_t total = deps_pending(s, j, pending, MAX_DEPS);
+            r.waiting_total = htonl((uint32_t)total);
+            r.n_waiting_on = (uint8_t)(total < MAX_DEPS ? total : MAX_DEPS);
+            for (unsigned i = 0; i < r.n_waiting_on; i++)
+                r.waiting_on[i] = htonl(pending[i]);
+        }
     }
     snprintf(r.message, sizeof r.message, "%s", text);
     conn_send(c, MSG_SUBMIT_RESP, req_id, &r, sizeof r);
@@ -80,29 +90,44 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     uint32_t cores = ntohl(rq.cores), ram = ntohl(rq.ram_mb);
     uint32_t secs = ntohl(rq.time_sec), gpu = ntohl(rq.gpu);
 
-    if (!rq.binary[0] || !cores || !ram || !secs || rq.prio < 1 || rq.prio > 3)
+    if (!rq.binary[0] || !cores || !ram || !secs || rq.prio < 1 || rq.prio > 3 ||
+        rq.n_deps > MAX_DEPS || rq.n_dep_groups > MAX_DEPS)
     {
-        reply_submit(c, hdr->req_id, ERR_BAD_ARGS, NULL, "Invalid job parameters");
+        reply_submit(s, c, hdr->req_id, ERR_BAD_ARGS, NULL, "Invalid job parameters");
         return 0;
     }
-    if (rq.n_deps || rq.n_dep_groups || rq.every_sec)
+    if (rq.every_sec)
     {
-        reply_submit(c, hdr->req_id, ERR_BAD_ARGS, NULL,
-                     "Dependencies and cron are not supported yet");
+        reply_submit(s, c, hdr->req_id, ERR_BAD_ARGS, NULL, "Cron jobs are not supported yet");
         return 0;
     }
     if (count_waiting(s) >= QUEUE_CAPACITY)
     {
-        reply_submit(c, hdr->req_id, ERR_QUEUE_FULL, NULL, "Job queue is full");
+        reply_submit(s, c, hdr->req_id, ERR_QUEUE_FULL, NULL, "Job queue is full");
         return 0;
     }
 
-    job_t *j = add_job(s, now);
-    if (!j)
+    /* What the job waits for: must exist at this moment. */
+    uint32_t *deps = NULL, n_deps = 0, bad = 0;
+    err_code_t dep_err = deps_expand(s, &rq, &deps, &n_deps, &bad);
+    if (dep_err != ERR_OK)
     {
-        reply_submit(c, hdr->req_id, ERR_INTERNAL, NULL, "Out of memory");
+        char why[MAX_TEXT];
+        snprintf(why, sizeof why, dep_err == ERR_NO_SUCH_JOB ? "Job %u does not exist." :
+                 dep_err == ERR_NO_SUCH_GROUP ? "Group %u does not exist." : "Could not resolve the dependencies (%u).", bad);
+        reply_submit(s, c, hdr->req_id, dep_err, NULL, why);
         return 0;
     }
+
+    job_t *j = add_job(s, now, n_deps ? JOB_WAITING : JOB_QUEUED);
+    if (!j)
+    {
+        free(deps);
+        reply_submit(s, c, hdr->req_id, ERR_INTERNAL, NULL, "Out of memory");
+        return 0;
+    }
+    j->deps = deps;
+    j->n_deps = n_deps;
     snprintf(j->owner, sizeof j->owner, "%s", c->username);
     snprintf(j->command, sizeof j->command, "%s", rq.binary);
     j->cores = cores;
@@ -115,7 +140,10 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 
     log_line(SCHED_LOG_TAG, "Job %u SUBMITTED by %s: '%s' (cores %u, RAM %uMB, %us, prio %u)",
              j->id, j->owner, j->command, cores, ram, secs, j->prio);
-    reply_submit(c, hdr->req_id, ERR_OK, j, "Queued");
+    if (j->n_deps)
+        log_line(SCHED_LOG_TAG, "Job %u depends on %u job(s)", j->id, j->n_deps);
+    deps_settle(s, j, now); /* the dependencies may already be done (or have already failed) */
+    reply_submit(s, c, hdr->req_id, ERR_OK, j, "Submitted");
     sched_pass(s, now); /* a new job is a reason to schedule: don't wait for the tick */
     return 0;
 }
@@ -154,6 +182,15 @@ int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         r.cpu_time_ms = pack64(j->cpu_time_ms);
         r.finished = job_state_is_final(j->state);
         snprintf(r.reason, sizeof r.reason, "%s", j->reason);
+        if (j->state == JOB_WAITING)
+        {
+            uint32_t pending[MAX_DEPS];
+            size_t total = deps_pending(s, j, pending, MAX_DEPS);
+            r.waiting_total = htonl((uint32_t)total);
+            r.n_waiting_on = (uint8_t)(total < MAX_DEPS ? total : MAX_DEPS);
+            for (unsigned i = 0; i < r.n_waiting_on; i++)
+                r.waiting_on[i] = htonl(pending[i]);
+        }
     }
     return conn_send(c, MSG_STATUS_RESP, hdr->req_id, &r, sizeof r);
 }
