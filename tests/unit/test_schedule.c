@@ -48,6 +48,7 @@ static job_t *add_job(uint32_t cores, uint32_t ram)
     j->cores = cores;
     j->ram_mb = ram;
     j->time_sec = 5;
+    j->prio = 2;
     s.jobs = realloc(s.jobs, (s.njobs + 1) * sizeof *s.jobs);
     s.jobs[s.njobs++] = j;
     return j;
@@ -110,17 +111,118 @@ static void test_worker_rules(void)
     puts("ok  queue order is kept when capacity runs out");
 }
 
-int main(void)
+/* A job that has been QUEUED since `queued_at` with the given priority. */
+static job_t *add_prio_job(uint8_t prio, uint32_t cores, time_t queued_at)
+{
+    job_t *j = add_job(cores, 100);
+    j->prio = prio;
+    j->submitted_at = j->state_since = queued_at;
+    return j;
+}
+
+static void test_priority_order(void)
+{
+    add_worker(1, 512); /* room for exactly one job at a time */
+    job_t *low = add_prio_job(3, 1, 0);
+    job_t *top = add_prio_job(1, 1, 0);
+    job_t *mid = add_prio_job(2, 1, 0);
+
+    sched_pass(&s, 0);
+    CHECK(top->state == JOB_RUNNING);
+    CHECK(low->state == JOB_QUEUED && mid->state == JOB_QUEUED);
+    puts("ok  PRIORITY: priority 1 goes first");
+}
+
+static void test_same_priority_older_first(void)
+{
+    add_worker(1, 512);
+    job_t *newer = add_prio_job(2, 1, 5);
+    job_t *older = add_prio_job(2, 1, 1);
+
+    sched_pass(&s, 6);
+    CHECK(older->state == JOB_RUNNING && newer->state == JOB_QUEUED);
+    puts("ok  PRIORITY: same priority, older submission first");
+}
+
+static void test_aging(void)
+{
+    add_worker(1, 512);
+    job_t *old_low = add_prio_job(3, 1, 0);   /* waited 20 s: 3 -> 1 */
+    job_t *fresh_mid = add_prio_job(2, 1, 15); /* waited 5 s: still 2 */
+
+    sched_pass(&s, 20);
+    CHECK(old_low->state == JOB_RUNNING && fresh_mid->state == JOB_QUEUED);
+    puts("ok  PRIORITY: aging lifts a long-waiting job");
+}
+
+static void test_aging_floor(void)
+{
+    add_worker(1, 512);
+    job_t *fresh_top = add_prio_job(1, 1, 999);
+    job_t *ancient = add_prio_job(2, 1, 0); /* waited 1000 s: bottoms out at 1, not below */
+
+    sched_pass(&s, 1000);
+    CHECK(ancient->state == JOB_RUNNING && fresh_top->state == JOB_QUEUED); /* tie at 1: older wins */
+    puts("ok  PRIORITY: aging stops at priority 1");
+}
+
+static void test_priority_moves_on(void)
+{
+    add_worker(2, 512);
+    job_t *big = add_prio_job(1, 4, 0); /* first in order, fits nowhere */
+    job_t *small = add_prio_job(3, 1, 0);
+
+    sched_pass(&s, 0);
+    CHECK(big->state == JOB_QUEUED);
+    CHECK(small->state == JOB_RUNNING); /* PRIORITY skips ahead; FIFO would not */
+    puts("ok  PRIORITY: a job that does not fit does not block the rest");
+}
+
+static void test_fifo_ignores_priority(void)
+{
+    add_worker(1, 512);
+    job_t *first = add_prio_job(3, 1, 0); /* submitted first, lowest priority */
+    job_t *second = add_prio_job(1, 1, 1);
+
+    sched_pass(&s, 50); /* long enough that aging would have mattered */
+    CHECK(first->state == JOB_RUNNING && second->state == JOB_QUEUED);
+    puts("ok  FIFO: submission order, priority and aging ignored");
+}
+
+/* Fresh scheduler for each group of tests. */
+static void setup(sched_algo_t algo)
 {
     memset(&s, 0, sizeof s);
     s.listen_fd = -1;
+    s.algo = algo;
     s.next_worker_id = WORKER_ID_FIRST;
     s.next_job_id = JOB_ID_FIRST;
+}
 
-    test_fit_and_block();
-    test_worker_rules();
-
+static void teardown(void)
+{
     close(peer);
     sched_shutdown(&s);
+}
+
+int main(void)
+{
+    setup(ALGO_FIFO);
+    test_fit_and_block();
+    test_worker_rules();
+    teardown();
+
+    setup(ALGO_FIFO);
+    test_fifo_ignores_priority();
+    teardown();
+
+    void (*priority_tests[])(void) = {test_priority_order, test_same_priority_older_first,
+                                      test_aging, test_aging_floor, test_priority_moves_on};
+    for (size_t i = 0; i < sizeof priority_tests / sizeof priority_tests[0]; i++)
+    {
+        setup(ALGO_PRIORITY); /* each test starts from an empty cluster */
+        priority_tests[i]();
+        teardown();
+    }
     return 0;
 }
