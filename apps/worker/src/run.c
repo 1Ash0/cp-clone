@@ -83,11 +83,11 @@ static const char *base_name(const char *command)
 
 /* Runs in the forked child only. Never returns. */
 static void child_exec(const job_user_t *user, uint32_t job_id, const char *command,
-                       uint32_t time_sec, uint32_t ram_mb, const char *program_path)
+                       uint32_t time_sec, uint32_t ram_mb, const char *program_path, const ckpt_in_t *resume)
 {
     setpgid(0, 0);                                      /* own process group: one kill reaches the whole job */
     char exec_path[160] = "";
-    isolate_child(user, job_id, time_sec, ram_mb, program_path, base_name(command), exec_path, sizeof exec_path);
+    isolate_child(user, job_id, time_sec, ram_mb, program_path, base_name(command), exec_path, sizeof exec_path, resume);
 
     signal(SIGPIPE, SIG_DFL);                           /* we ignore it, the job should not */
     if (program_path) {
@@ -108,7 +108,7 @@ void worker_send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt, uint8
     send_result(w, job_id, attempt, JOB_FAILED, reason, 0, 0, diagnosis, NULL);
 }
 
-void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path)
+void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path, const ckpt_in_t *resume)
 {
     uint32_t id = ntohl(a->job_id);
     uint32_t secs = ntohl(a->time_sec), ram = ntohl(a->ram_mb);
@@ -121,6 +121,7 @@ void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path)
         return;
     }
 
+    job_dir_remove(id);                                 /* a run that died with its worker may have left this behind */
     log_line(w->tag, "Job %u ASSIGNED, forking...", id);
     pid_t pid = fork();
     if (pid < 0) {
@@ -129,12 +130,13 @@ void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path)
         return;
     }
     if (pid == 0)
-        child_exec(&w->user, id, command, secs, ram, program_path);
+        child_exec(&w->user, id, command, secs, ram, program_path, resume);
     setpgid(pid, pid);                                  /* child does it too; whoever is first wins */
 
     w->jobs[w->njobs++] = (running_job_t){
         .job_id = id, .attempt = a->attempt, .pid = pid,
         .deadline = time(NULL) + secs, .time_sec = secs, .ram_mb = ram,
+        .ckpt_number = resume ? resume->number : 0,     /* new checkpoints carry on from its number */
     };
     if (program_path) {                                 /* it runs from a cached program: keep that program safe */
         snprintf(w->jobs[w->njobs - 1].cached_hash, HASH_HEX_LEN, "%s", a->hash);
