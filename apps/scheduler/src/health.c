@@ -195,7 +195,7 @@ static void rescue_jobs(sched_t *s, const worker_t *w, time_t now)
             sched_event(s, j, EV_JOB_FAILED_PERMANENT,
                         "[Event] Job %u FAILED_PERMANENT after %u attempts. Reason: %s.",
                         j->id, attempt, j->reason);
-            logs_job_finished(s, j);
+            sched_job_finished(s, j, now);
         }
     }
 }

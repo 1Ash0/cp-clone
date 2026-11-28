@@ -120,3 +120,17 @@ void deps_settle(sched_t *s, job_t *j, time_t now)
         sched_event(s, j, EV_JOB_WAITING_TO_QUEUED,
                     "[Event] Job %u moved from WAITING to QUEUED (dependency satisfied).", j->id);
 }
+
+void deps_job_ended(sched_t *s, const job_t *ended, time_t now)
+{
+    for (size_t i = 0; i < s->njobs; i++)
+    {
+        job_t *w = s->jobs[i];
+        if (w->state != JOB_WAITING || !contains(w->deps, w->n_deps, ended->id))
+            continue;
+
+        deps_settle(s, w, now);
+        if (w->state == JOB_CANCELLED)
+            sched_job_finished(s, w, now); /* it is final now: its own dependents next */
+    }
+}

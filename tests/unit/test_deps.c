@@ -157,9 +157,140 @@ static void test_status_lists_what_it_waits_on(void)
     puts("ok  status of a WAITING job lists the dependencies still pending");
 }
 
+/* A WAITING job on the given dependencies (ids), made directly. */
+static job_t *waiting_on(const uint32_t *ids, uint32_t n)
+{
+    job_t *j = add_job(1, 100);
+    j->state = JOB_WAITING;
+    j->deps = malloc(n * sizeof *ids);
+    memcpy(j->deps, ids, n * sizeof *ids);
+    j->n_deps = n;
+    return j;
+}
+
+/* Run a job through to a final state the way the worker's report would. */
+static void ends(job_t *j, job_state_t final, time_t now)
+{
+    j->state = JOB_RUNNING;
+    CHECK(job_set_state(j, final, now) == 0);
+    sched_job_finished(&s, j, now);
+}
+
+static void test_wakes_when_all_done(void)
+{
+    int fd = add_client("lordz");
+    job_t *a = add_job(1, 100), *b = add_job(1, 100);
+    uint32_t ids[] = {a->id, b->id};
+    job_t *w = waiting_on(ids, 2);
+
+    ends(a, JOB_COMPLETED, 1);
+    CHECK(w->state == JOB_WAITING); /* b is still out */
+    ends(b, JOB_COMPLETED, 2);
+    CHECK(w->state == JOB_QUEUED);
+
+    event_t ev = next_event(fd);
+    CHECK(ev.kind == EV_JOB_WAITING_TO_QUEUED);
+    CHECK(strstr(ev.text, "Job 3 moved from WAITING to QUEUED (dependency satisfied).") != NULL);
+    puts("ok  a WAITING job becomes QUEUED once every dependency is COMPLETED");
+}
+
+static void test_failure_cascades_down_a_chain(void)
+{
+    int fd = add_client("lordz");
+    job_t *first = add_job(1, 100);
+    uint32_t d1[] = {first->id};
+    job_t *second = waiting_on(d1, 1);
+    uint32_t d2[] = {second->id};
+    job_t *third = waiting_on(d2, 1);
+    uint32_t d3[] = {third->id};
+    job_t *fourth = waiting_on(d3, 1);
+
+    ends(first, JOB_FAILED, 1);
+    CHECK(second->state == JOB_CANCELLED && third->state == JOB_CANCELLED && fourth->state == JOB_CANCELLED);
+
+    event_t ev = next_event(fd);
+    CHECK(strstr(ev.text, "Job 2 WAITING -> CANCELLED (dependency Job 1 FAILED).") != NULL);
+    ev = next_event(fd);
+    CHECK(strstr(ev.text, "Job 3 WAITING -> CANCELLED (dependency Job 2 CANCELLED).") != NULL);
+    ev = next_event(fd);
+    CHECK(strstr(ev.text, "Job 4 WAITING -> CANCELLED (dependency Job 3 CANCELLED).") != NULL);
+    puts("ok  a failed dependency cancels the waiting job, and everything waiting on that, down the chain");
+}
+
+static void test_any_failed_dependency_is_enough(void)
+{
+    add_client("lordz");
+    job_t *bad = add_job(1, 100), *still_running = add_job(1, 100);
+    still_running->state = JOB_RUNNING;
+    uint32_t ids[] = {bad->id, still_running->id};
+    job_t *w = waiting_on(ids, 2);
+
+    ends(bad, JOB_CANCELLED, 1); /* a cancelled dependency counts as failed */
+    CHECK(w->state == JOB_CANCELLED); /* no point waiting for the other one */
+    puts("ok  one failed or cancelled dependency is enough, even if another is still running");
+}
+
+static void test_user_cancel_cascades(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    job_t *first = add_job(1, 100);
+    uint32_t d[] = {first->id};
+    job_t *dependent = waiting_on(d, 1);
+
+    cancel_req_t rq = {.job_id = htonl(first->id)};
+    msg_hdr_t hdr = {.type = MSG_CANCEL_REQ, .req_id = 9, .length = sizeof rq};
+    CHECK(handle_cancel(&s, c, &hdr, (const uint8_t *)&rq, 1) == 0);
+    CHECK(first->state == JOB_CANCELLED && dependent->state == JOB_CANCELLED);
+    (void)fd;
+    puts("ok  cancelling a job cancels the jobs waiting for it");
+}
+
+static void test_giving_up_cascades(void)
+{
+    add_client("lordz");
+    worker_t *w = add_worker(2, 512);
+    job_t *job = add_job(1, 100);
+    CHECK(job_set_state(job, JOB_RUNNING, 0) == 0);
+    job->worker_id = w->id;
+    job->attempt = MAX_ATTEMPTS;
+    uint32_t d[] = {job->id};
+    job_t *dependent = waiting_on(d, 1);
+
+    sched_worker_lost(&s, w, "test", 1); /* last attempt lost: FAILED_PERMANENT */
+    CHECK(job->state == JOB_FAILED_PERMANENT && dependent->state == JOB_CANCELLED);
+    puts("ok  FAILED_PERMANENT cascades as well");
+}
+
+static void test_wake_through_a_real_report(void)
+{
+    int fd = add_client("lordz");
+    worker_t *w = add_worker(4, 1024);
+    job_t *first = add_job(1, 100);
+    sched_pass(&s, 1);
+    uint32_t d[] = {first->id};
+    job_t *next = waiting_on(d, 1);
+
+    job_result_t res;
+    memset(&res, 0, sizeof res);
+    res.job_id = htonl(first->id);
+    res.attempt = first->attempt;
+    res.outcome = JOB_COMPLETED;
+    msg_hdr_t hdr = {.type = MSG_JOB_RESULT, .length = sizeof res};
+    CHECK(handle_job_result(&s, w->conn, &hdr, (const uint8_t *)&res, 5) == 0);
+
+    CHECK(strstr(next_event(fd).text, "Job 1 COMPLETED successfully.") != NULL); /* this first... */
+    CHECK(strstr(next_event(fd).text, "Job 2 moved from WAITING to QUEUED") != NULL); /* ...then this */
+    CHECK(next->state == JOB_RUNNING); /* and the pass that follows starts it */
+    puts("ok  through a real JOB_RESULT: COMPLETED event, then the wake-up, then the job starts");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_waiting_on_a_job, test_groups_resolve_at_submit_time,
+    void (*tests[])(void) = {test_wakes_when_all_done, test_failure_cascades_down_a_chain,
+                             test_any_failed_dependency_is_enough, test_user_cancel_cascades,
+                             test_giving_up_cascades, test_wake_through_a_real_report,
+                             test_waiting_on_a_job, test_groups_resolve_at_submit_time,
                              test_duplicates_are_dropped, test_unknown_dependencies_are_refused,
                              test_finished_dependencies_at_submit, test_status_lists_what_it_waits_on};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)

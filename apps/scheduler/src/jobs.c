@@ -195,6 +195,14 @@ int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return conn_send(c, MSG_STATUS_RESP, hdr->req_id, &r, sizeof r);
 }
 
+/* ---------- a job ends ---------- */
+
+void sched_job_finished(sched_t *s, const job_t *j, time_t now)
+{
+    logs_job_finished(s, j);
+    deps_job_ended(s, j, now);
+}
+
 /* ---------- events ---------- */
 
 void sched_event(sched_t *s, const job_t *j, event_kind_t kind,
@@ -352,7 +360,7 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         sched_event(s, j, EV_JOB_COMPLETED, "[Event] Job %u COMPLETED successfully.", j->id);
     else
         sched_event(s, j, EV_JOB_FAILED, "[Event] Job %u FAILED. Reason: %s.", j->id, j->reason);
-    logs_job_finished(s, j); /* after the event; the worker sent all the output before its report */
+    sched_job_finished(s, j, now); /* after the event; the worker sent all the output before its report */
     sched_pass(s, now); /* the job's resources are free again */
     return 0;
 }

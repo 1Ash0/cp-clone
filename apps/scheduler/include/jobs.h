@@ -27,6 +27,10 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 /* Give a job's cores, RAM and GPUs back to the worker it was running on. */
 void sched_release_resources(worker_t *w, const job_t *j);
 
+/* A job has reached a final state: end the log follows on it, and wake or cancel the
+ * jobs that were waiting for it. Call it after the job's own event has been sent. */
+void sched_job_finished(sched_t *s, const job_t *j, time_t now);
+
 /* Push an [Event] line to every session logged in as the job's owner. */
 void sched_event(sched_t *s, const job_t *j, event_kind_t kind,
                  const char *fmt, ...) __attribute__((format(printf, 4, 5)));
