@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "checkpoints.h"
+#include "migrate.h"
 #include "cron.h"
 #include "deps.h"
 #include "log.h"
@@ -437,6 +438,14 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     worker_t *w = sched_find_worker(s, c->worker_id);
     if (w)
         sched_release_resources(w, j);
+
+    if (m.reason == END_MIGRATED && j->migrating)
+    {
+        /* The job we asked to move has stopped (its last checkpoint came just before this). */
+        migrate_stopped(s, j, w, now);
+        sched_pass(s, now); /* it can start on another worker now */
+        return 0;
+    }
 
     bool ok = m.outcome == JOB_COMPLETED;
     record_final_figures(j, &m);

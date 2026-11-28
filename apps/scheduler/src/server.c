@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "cancel.h"
+#include "migrate.h"
 #include "checkpoints.h"
 #include "cron.h"
 #include "discover.h"
@@ -319,6 +320,7 @@ static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_SUBMIT] = handle_submit,
     [MSG_STATUS_REQ] = handle_status,
     [MSG_CANCEL_REQ] = handle_cancel,
+    [MSG_MIGRATE_REQ] = handle_migrate,
     [MSG_CRONS_REQ] = handle_crons_req,
     [MSG_CANCEL_CRON_REQ] = handle_cancel_cron,
     [MSG_LOGS_REQ] = handle_logs_req,
