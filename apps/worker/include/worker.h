@@ -36,6 +36,15 @@ typedef struct {
     gid_t gid;
 } job_user_t;
 
+/* How a checkpoint file looked: if any of this changes, the job saved a new one. A rename()
+   gives the file a new inode, so even two saves in the same instant are told apart. */
+typedef struct {
+    ino_t  ino;
+    time_t sec;
+    long   nsec;
+    off_t  size;
+} ckpt_stamp_t;
+
 /* One job the worker has forked and not yet reaped. */
 typedef struct {
     uint32_t job_id;
@@ -51,6 +60,8 @@ typedef struct {
     bool     have_sample;        /* false until the first look worked */
     uint64_t ram_peak_bytes;     /* the most memory any look has seen */
     char     cached_hash[HASH_HEX_LEN]; /* the cached program it runs from, "" for a PATH command */
+    uint32_t ckpt_number;        /* the last checkpoint sent (or pushed to it) for this job */
+    ckpt_stamp_t ckpt_seen;      /* what the checkpoint file looked like when we last read it */
     off_t    sent;       /* bytes of output.log already forwarded */
 } running_job_t;
 
@@ -110,6 +121,9 @@ void job_assigned(worker_ctx_t *w, const assign_job_t *a);        /* ASSIGN_JOB,
 void binary_chunk(worker_ctx_t *w, const uint8_t *payload, uint32_t len);  /* BINARY_CHUNK */
 bool pending_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason);       /* true if it was still waiting for its program */
 void pending_clear(worker_ctx_t *w);                              /* drop every waiting job and its half download */
+
+/* checkpoint.c: a job saves its progress in $OSN_CHECKPOINT_DIR/state; we pass it on. */
+void job_checkpoint_poll(worker_ctx_t *w, running_job_t *j);   /* new checkpoint? read it, send CHECKPOINT_DATA */
 
 /* run.c: starting jobs and reporting how they ended. */
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);

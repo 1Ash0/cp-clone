@@ -214,6 +214,7 @@ void jobs_tick(worker_ctx_t *w)
         }
 #endif
         job_output_flush(w, j, TICK_MAX_CHUNKS);
+        job_checkpoint_poll(w, j);                      /* did it save its progress? */
     }
 }
 
@@ -290,6 +291,7 @@ void jobs_reap(worker_ctx_t *w)
 
         kill(-rj.pid, SIGKILL);                         /* nothing the job started may outlive it */
         job_output_flush(w, &rj, FINAL_MAX_CHUNKS);     /* output first, then the verdict */
+        job_checkpoint_poll(w, &rj);                    /* a checkpoint written just before it ended */
 
         /* The kernel's own totals are exact, unlike our looks every half second.
            (ru_maxrss is in kilobytes on Linux, bytes on macOS.) If waiting failed there is
