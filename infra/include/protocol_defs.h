@@ -147,7 +147,8 @@ typedef enum
     EV_JOB_WAITING_TO_QUEUED,
     EV_WORKER_SUSPECTED,
     EV_WORKER_DEAD,
-    EV_CRON_INJECTED
+    EV_CRON_INJECTED,
+    EV_WORKER_ALIVE // a SUSPECTED worker is back
 } event_kind_t;
 
 // How the binary reaches the worker (ASSIGN_JOB)

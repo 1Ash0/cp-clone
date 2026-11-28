@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "discover.h"
+#include "health.h"
 #include "jobs.h"
 #include "log.h"
 #include "net.h"
@@ -298,6 +299,7 @@ static int handle_nodes(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 /* Indexed by msg_type_t. NULL = known type, not implemented yet. */
 static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_REGISTER] = handle_register,
+    [MSG_HEARTBEAT] = handle_heartbeat,
     [MSG_LOGIN] = handle_login,
     [MSG_NODES_REQ] = handle_nodes,
     [MSG_SUBMIT] = handle_submit,
@@ -335,20 +337,11 @@ static void on_disconnect(sched_t *s, conn_t *c, time_t now)
 {
     if (c->role == ROLE_WORKER)
     {
+        /* A dropped socket is as good as missed heartbeats: the worker is gone
+         * (a returning worker registers as a new one). */
         worker_t *w = sched_find_worker(s, c->worker_id);
         if (w)
-        {
-            w->conn = NULL;
-            log_line(SCHED_LOG_TAG, "Worker %u disconnected", w->id);
-
-            /* A dropped socket is as good as missed heartbeats: the worker is gone
-             * (a returning worker registers as a new one). The state machine has no
-             * ALIVE -> DEAD edge, so go through SUSPECTED. Rescuing the jobs it was
-             * running comes with the fault-tolerance step. */
-            if (w->state == WORKER_ALIVE)
-                worker_set_state(w, WORKER_SUSPECTED, now);
-            worker_set_state(w, WORKER_DEAD, now);
-        }
+            sched_worker_lost(s, w, "connection lost", now);
     }
 }
 
@@ -449,7 +442,8 @@ static void sweep_dead(sched_t *s, time_t now)
 /* Once a second: everything time-driven runs from here. */
 static void sched_tick(sched_t *s, time_t now)
 {
-    sched_pass(s, now);
+    sched_check_workers(s, now); /* first: jobs of a dead worker are rescued... */
+    sched_pass(s, now);          /* ...and can be placed in this very tick */
 }
 
 /* poll() slots before the connections: 0 = TCP listen socket, 1 = UDP discovery. */

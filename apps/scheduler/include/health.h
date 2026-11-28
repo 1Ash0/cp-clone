@@ -1,0 +1,26 @@
+#pragma once
+/*
+ * Worker health: heartbeats and the ALIVE -> SUSPECTED -> DEAD ladder.
+ *
+ *   missed heartbeats   state
+ *   0                   ALIVE
+ *   1, 2  (~2 s, ~4 s)  SUSPECTED (no new jobs)
+ *   3     (~6 s)        DEAD
+ *
+ * A heartbeat from a SUSPECTED worker puts it straight back to ALIVE. A
+ * dropped connection is as good as three misses. Nothing here blocks or reads
+ * the clock: callers pass `now`.
+ */
+
+#include "server.h"
+
+/* worker -> scheduler: record the heartbeat, answer with HEARTBEAT_ACK. */
+int handle_heartbeat(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                     const uint8_t *payload, time_t now);
+
+/* Once a second: demote the workers that have gone quiet. */
+void sched_check_workers(sched_t *s, time_t now);
+
+/* Declare a worker DEAD (`why` goes to the log): warn the owners of its jobs,
+ * close its connection. Safe to call twice. */
+void sched_worker_lost(sched_t *s, worker_t *w, const char *why, time_t now);
