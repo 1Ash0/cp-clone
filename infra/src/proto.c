@@ -267,7 +267,7 @@ int username_valid(const char *name)
     {
         char ch = name[i];
         int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                 (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+                 (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
         if (!ok)
             return 0;
     }

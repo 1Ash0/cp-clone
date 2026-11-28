@@ -229,9 +229,9 @@ static int handle_login(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         log_line(SCHED_LOG_TAG, "%s: rejected username", c->peer_str);
         resp.err = ERR_BAD_USERNAME;
         snprintf(resp.message, sizeof resp.message,
-                 "Username must be 1-%d letters, digits, '_' or '-'", MAX_USERNAME - 1);
-        conn_send(c, MSG_LOGIN_RESP, hdr->req_id, &resp, sizeof resp);
-        return -1;
+                 "Username must be 1-%d letters, digits, '_', '-' or '.'", MAX_USERNAME - 1);
+        /* Keep the connection: the client asks the user again and retries. */
+        return conn_send(c, MSG_LOGIN_RESP, hdr->req_id, &resp, sizeof resp);
     }
 
     c->role = ROLE_CLIENT;

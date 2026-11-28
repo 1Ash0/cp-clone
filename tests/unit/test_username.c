@@ -22,6 +22,7 @@ int main(void)
     CHECK(username_valid("lordz"));
     CHECK(username_valid("a"));
     CHECK(username_valid("Dev_User-2"));
+    CHECK(username_valid("first.last"));
 
     CHECK(!username_valid(""));
     CHECK(!username_valid("has space"));

@@ -8,7 +8,7 @@
 static void usage(void)
 {
     log_line(CLIENT_LOG_TAG, "Usage: ./client [<scheduler_ip> <scheduler_port>] "
-                             "-user <name> [-discovery-port <p>]");
+                             "[-user <name>] [-discovery-port <p>]");
 }
 
 static int bad(const char *what, const char *val)
@@ -57,10 +57,5 @@ int client_parse_args(int argc, char **argv, client_cfg_t *cfg)
         }
     }
 
-    if (!cfg->user) {
-        log_line(CLIENT_LOG_TAG, "ERROR: -user is required");
-        usage();
-        return -1;
-    }
-    return 0;
+    return 0;       /* no -user is fine: the client asks for one after connecting */
 }

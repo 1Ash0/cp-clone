@@ -4,15 +4,8 @@
 #include "net.h"
 #include "log.h"
 #include <signal.h>
-#include <sys/socket.h>
-#include <sys/time.h>
+#include <stdio.h>
 #include <unistd.h>
-
-static void set_rcv_timeout(int fd, int sec)
-{
-    struct timeval tv = { .tv_sec = sec, .tv_usec = 0 };   /* 0 = block forever */
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-}
 
 int main(int argc, char **argv)
 {
@@ -33,19 +26,14 @@ int main(int argc, char **argv)
         log_line(CLIENT_LOG_TAG, "ERROR: cannot connect to scheduler at %s:%u", ip, port);
         return 1;
     }
+    puts("[Client] Connected to Scheduler.");
 
-    char msg[256];
-    set_rcv_timeout(fd, LOGIN_TIMEOUT_SEC);          /* never hang on a silent scheduler */
-    int rc = client_login(fd, cfg.user, msg, sizeof msg);
-    set_rcv_timeout(fd, 0);
-
-    if (rc != 0) {
-        log_line(CLIENT_LOG_TAG, "ERROR: login failed: %s",
-                 rc == -1 ? "connection lost or timed out" : msg);
+    char user[MAX_USERNAME];
+    if (client_log_in(fd, cfg.user, user, sizeof user) < 0) {
         close(fd);
         return 1;
     }
-    log_line(CLIENT_LOG_TAG, "%s", msg);
+    printf("Logged in as %s.\n", user);
 
     client_run(fd);
     close(fd);
