@@ -16,6 +16,7 @@
 
 #define SCHED_MAX_CONNS 1000 /* stay under a default 1024-fd ulimit */
 #define WORKER_ID_FIRST 1001
+#define JOB_ID_FIRST 1
 
 typedef struct sched
 {
@@ -31,6 +32,10 @@ typedef struct sched
     worker_t **workers; /* individually allocated: pointers stay valid */
     size_t nworkers, cworkers;
     uint32_t next_worker_id; /* starts at WORKER_ID_FIRST, never reused */
+
+    job_t **jobs; /* individually allocated, in submit order, never removed */
+    size_t njobs, cjobs;
+    uint32_t next_job_id; /* starts at JOB_ID_FIRST */
 
     uint64_t next_conn_serial;
     time_t last_tick;

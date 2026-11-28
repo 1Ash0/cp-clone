@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "jobs.h"
 #include "log.h"
 #include "net.h"
 
@@ -37,6 +38,7 @@ int sched_parse_args(sched_t *s, int argc, char **argv)
     s->listen_fd = -1;
     s->discovery_port = DEFAULT_DISCOVERY_PORT;
     s->next_worker_id = WORKER_ID_FIRST;
+    s->next_job_id = JOB_ID_FIRST;
 
     if (argc < 3 || parse_port(argv[1], &s->port) < 0)
     {
@@ -286,6 +288,7 @@ static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_REGISTER] = handle_register,
     [MSG_LOGIN] = handle_login,
     [MSG_NODES_REQ] = handle_nodes,
+    [MSG_SUBMIT] = handle_submit,
 };
 
 static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
@@ -520,6 +523,15 @@ void sched_shutdown(sched_t *s)
     free(s->workers);
     s->workers = NULL;
     s->nworkers = s->cworkers = 0;
+
+    for (size_t i = 0; i < s->njobs; i++)
+    {
+        job_free(s->jobs[i]);
+        free(s->jobs[i]);
+    }
+    free(s->jobs);
+    s->jobs = NULL;
+    s->njobs = s->cjobs = 0;
 
     if (s->listen_fd >= 0)
         close(s->listen_fd);
