@@ -253,7 +253,7 @@ static void test_giving_up_cascades(void)
     job_t *job = add_job(1, 100);
     CHECK(job_set_state(job, JOB_RUNNING, 0) == 0);
     job->worker_id = w->id;
-    job->attempt = MAX_ATTEMPTS;
+    job->attempt = job->charged = MAX_ATTEMPTS;
     uint32_t d[] = {job->id};
     job_t *dependent = waiting_on(d, 1);
 

@@ -88,7 +88,8 @@ typedef struct job
     uint8_t preemptible;
     uint32_t group_id; /* 0 = none */
 
-    uint8_t attempt;         /* 1-based once first assigned; MAX_ATTEMPTS cap */
+    uint8_t attempt;         /* which run this is, 1-based: it names the run on the wire and in events */
+    uint8_t charged;         /* runs that count against MAX_ATTEMPTS: preemption and migration give theirs back */
     uint32_t worker_id;      /* 0 = not placed */
     uint32_t excluded_worker; /* migration: do not pick this worker, 0 = none */
 

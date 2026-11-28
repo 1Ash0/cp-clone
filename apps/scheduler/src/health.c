@@ -178,10 +178,10 @@ static void rescue_jobs(sched_t *s, const worker_t *w, time_t now)
         if (!runs_on(j, w))
             continue;
 
-        uint8_t attempt = j->attempt;
+        uint8_t attempt = j->attempt; /* the run that was lost, for the message */
         job_set_state(j, JOB_LOST, now);
 
-        if (attempt < MAX_ATTEMPTS)
+        if (j->charged < MAX_ATTEMPTS)
         {
             job_set_state(j, JOB_QUEUED, now);
             sched_event(s, j, EV_JOB_REQUEUED, "[Event] Job %u (attempt %u) moved back to QUEUED.",
@@ -191,10 +191,10 @@ static void rescue_jobs(sched_t *s, const worker_t *w, time_t now)
         else
         {
             job_set_state(j, JOB_FAILED_PERMANENT, now);
-            snprintf(j->reason, sizeof j->reason, "The worker died on each of %u attempts", attempt);
+            snprintf(j->reason, sizeof j->reason, "The worker died on each of %u attempts", j->charged);
             sched_event(s, j, EV_JOB_FAILED_PERMANENT,
                         "[Event] Job %u FAILED_PERMANENT after %u attempts. Reason: %s.",
-                        j->id, attempt, j->reason);
+                        j->id, j->charged, j->reason);
             sched_job_finished(s, j, now);
         }
     }

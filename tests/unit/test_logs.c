@@ -32,6 +32,7 @@ static void make_running(job_t *j, worker_t *w, uint8_t attempt)
     CHECK(job_set_state(j, JOB_RUNNING, 0) == 0);
     j->worker_id = w->id;
     j->attempt = attempt;
+    j->charged = attempt;
 }
 
 static void test_output_is_kept(void)
