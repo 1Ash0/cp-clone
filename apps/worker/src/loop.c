@@ -35,5 +35,5 @@ void worker_loop(worker_ctx_t *w)
         jobs_tick(w);
         jobs_reap(w);
     }
-    log_line(w->tag, "Scheduler connection closed. Exiting.");
+    log_line(w->tag, "Scheduler connection closed.");
 }

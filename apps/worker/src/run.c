@@ -121,6 +121,23 @@ void jobs_tick(worker_ctx_t *w)
     }
 }
 
+/* The scheduler is gone, so nobody is waiting for these jobs any more (it will
+   treat them as lost and run them elsewhere). Stop every one, so no work is
+   done twice, and clear out their directories. */
+int jobs_kill_all(worker_ctx_t *w)
+{
+    int killed = (int)w->njobs;
+    for (size_t i = 0; i < w->njobs; i++) {
+        running_job_t *j = &w->jobs[i];
+        kill(-j->pid, SIGKILL);
+        waitpid(j->pid, NULL, 0);                       /* reap: no zombies */
+        job_dir_remove(j->job_id);
+        log_line(w->tag, "Job %u killed (connection to the scheduler lost)", j->job_id);
+    }
+    w->njobs = 0;
+    return killed;
+}
+
 void jobs_reap(worker_ctx_t *w)
 {
     for (size_t i = 0; i < w->njobs; ) {

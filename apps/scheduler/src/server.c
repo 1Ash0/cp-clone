@@ -333,7 +333,6 @@ static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
  * fault-tolerance step will move the worker's jobs from here. */
 static void on_disconnect(sched_t *s, conn_t *c, time_t now)
 {
-    (void)now;
     if (c->role == ROLE_WORKER)
     {
         worker_t *w = sched_find_worker(s, c->worker_id);
@@ -341,6 +340,14 @@ static void on_disconnect(sched_t *s, conn_t *c, time_t now)
         {
             w->conn = NULL;
             log_line(SCHED_LOG_TAG, "Worker %u disconnected", w->id);
+
+            /* A dropped socket is as good as missed heartbeats: the worker is gone
+             * (a returning worker registers as a new one). The state machine has no
+             * ALIVE -> DEAD edge, so go through SUSPECTED. Rescuing the jobs it was
+             * running comes with the fault-tolerance step. */
+            if (w->state == WORKER_ALIVE)
+                worker_set_state(w, WORKER_SUSPECTED, now);
+            worker_set_state(w, WORKER_DEAD, now);
         }
     }
 }

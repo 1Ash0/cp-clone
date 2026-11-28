@@ -79,7 +79,20 @@ void job_start(worker_ctx_t *w, const assign_job_t *a);  /* fork + exec, sends J
 void jobs_tick(worker_ctx_t *w);                         /* kill overdue jobs, forward new output */
 void jobs_reap(worker_ctx_t *w);                         /* finished children -> JOB_RESULT */
 
+int  jobs_kill_all(worker_ctx_t *w);                     /* SIGKILL, reap and clean up every job; returns how many */
+
 /* loop.c: poll the scheduler socket and reap children until the scheduler goes away. */
 void worker_loop(worker_ctx_t *w);
+
+/* session.c: one life of the worker as seen by one scheduler connection. */
+typedef enum {
+    SESSION_LOST,        /* registered, served jobs, then the connection ended */
+    SESSION_FAILED,      /* found the scheduler but could not connect or register */
+    SESSION_NO_ADDRESS   /* discovery failed and there is no fallback address */
+} session_result_t;
+
+/* Find the scheduler, connect, register, serve until the connection drops. On the
+   way out every job still running is killed (the scheduler will treat them as lost). */
+session_result_t worker_session(const worker_cfg_t *cfg, const job_user_t *user);
 
 #endif
