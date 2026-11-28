@@ -1,5 +1,7 @@
 #include "cron.h"
 
+#include <arpa/inet.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,4 +64,91 @@ void cron_tick(sched_t *s, time_t now)
         if (t->next_run <= now)
             t->next_run = now + t->every_sec;
     }
+}
+
+/* ---------- crons, cancel-cron ---------- */
+
+int handle_crons_req(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                     const uint8_t *payload, time_t now)
+{
+    (void)payload;
+    (void)now;
+    if (c->role != ROLE_CLIENT || hdr->length != 0)
+    {
+        log_line(SCHED_LOG_TAG, "%s: bad CRONS_REQ, closing", c->peer_str);
+        return -1;
+    }
+
+    size_t active = 0;
+    for (size_t i = 0; i < s->ncrons; i++)
+        if (!s->crons[i].cancelled)
+            active++;
+
+    size_t len = sizeof(crons_resp_t) + active * sizeof(cron_info_t);
+    uint8_t *buf = calloc(1, len);
+    if (!buf)
+        return -1;
+    crons_resp_t head = {.count = htonl((uint32_t)active)};
+    memcpy(buf, &head, sizeof head);
+
+    size_t at = sizeof head;
+    for (size_t i = 0; i < s->ncrons; i++)
+    {
+        const cron_t *t = &s->crons[i];
+        if (t->cancelled)
+            continue;
+        cron_info_t info;
+        memset(&info, 0, sizeof info);
+        info.id = htonl(t->id);
+        info.every_sec = htonl(t->every_sec);
+        info.runs = htonl(t->runs);
+        memcpy(info.user, t->spec.owner, sizeof info.user);
+        memcpy(info.command, t->spec.command, sizeof info.command);
+        memcpy(buf + at, &info, sizeof info);
+        at += sizeof info;
+    }
+
+    int rc = conn_send(c, MSG_CRONS_RESP, hdr->req_id, buf, (uint32_t)len);
+    free(buf);
+    return rc;
+}
+
+static int reply_generic(conn_t *c, uint32_t req_id, err_code_t err, const char *text)
+{
+    generic_resp_t r;
+    memset(&r, 0, sizeof r);
+    r.err = err;
+    snprintf(r.message, sizeof r.message, "%s", text);
+    return conn_send(c, MSG_GENERIC_RESP, req_id, &r, sizeof r);
+}
+
+int handle_cancel_cron(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                       const uint8_t *payload, time_t now)
+{
+    (void)now;
+    cancel_cron_req_t rq;
+    if (c->role != ROLE_CLIENT || hdr->length != sizeof rq)
+    {
+        log_line(SCHED_LOG_TAG, "%s: bad CANCEL_CRON_REQ, closing", c->peer_str);
+        return -1;
+    }
+    memcpy(&rq, payload, sizeof rq);
+    uint32_t id = ntohl(rq.template_id);
+
+    cron_t *t = NULL;
+    for (size_t i = 0; i < s->ncrons && !t; i++)
+        if (s->crons[i].id == id)
+            t = &s->crons[i];
+
+    if (!t)
+        return reply_generic(c, hdr->req_id, ERR_NO_SUCH_CRON, "No such recurring job.");
+    if (strcmp(t->spec.owner, c->username) != 0)
+        return reply_generic(c, hdr->req_id, ERR_NOT_OWNER, "That recurring job belongs to someone else.");
+    if (t->cancelled)
+        return reply_generic(c, hdr->req_id, ERR_ALREADY_CANCELLED, "That recurring job was already cancelled.");
+
+    t->cancelled = true;
+    log_line(SCHED_LOG_TAG, "Cron %u cancelled (requested by %s)", id, c->username);
+    return reply_generic(c, hdr->req_id, ERR_OK,
+                         "Recurring job cancelled. Copies already queued or running are left alone.");
 }
