@@ -6,11 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <libproc.h>
-#endif
 
 #define TICK_MAX_CHUNKS   16          /* output forwarded per job per tick */
 #define FINAL_MAX_CHUNKS  (1 << 30)   /* once the job is over: send everything */
@@ -41,12 +39,29 @@ static int reserve_slot(worker_ctx_t *w)
     return 0;
 }
 
+/* Megabytes, rounded up: a job that holds 300 KB is "1MB", not "0MB". */
+static uint32_t ram_mb_of(uint64_t bytes)
+{
+    return (uint32_t)((bytes + (1u << 20) - 1) >> 20);
+}
+
+/* What a job used, for the final report. */
+typedef struct
+{
+    uint64_t peak_ram_bytes, page_faults, cpu_ms;
+} job_stats_t;
+
 static void send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt,
                         uint8_t outcome, uint8_t reason, int exit_code, int sig,
-                        const char *diagnosis)
+                        const char *diagnosis, const job_stats_t *stats)
 {
     job_result_t r;
     memset(&r, 0, sizeof r);
+    if (stats) {
+        r.peak_ram_mb  = htonl(ram_mb_of(stats->peak_ram_bytes));
+        r.page_faults  = pack64(stats->page_faults);
+        r.cpu_time_ms  = pack64(stats->cpu_ms);
+    }
     r.job_id      = htonl(job_id);
     r.attempt     = attempt;
     r.outcome     = outcome;
@@ -82,11 +97,11 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
     if (a->binary_mode != BIN_PATH_COMMAND) {
         log_line(w->tag, "Job %u: file transfer is not supported yet", id);
         send_result(w, id, a->attempt, JOB_FAILED, END_START_FAILED, 0, 0,
-                    "Binary transfer not supported yet");
+                    "Binary transfer not supported yet", NULL);
         return;
     }
     if (reserve_slot(w) < 0) {
-        send_result(w, id, a->attempt, JOB_FAILED, END_START_FAILED, 0, 0, "Out of memory");
+        send_result(w, id, a->attempt, JOB_FAILED, END_START_FAILED, 0, 0, "Out of memory", NULL);
         return;
     }
 
@@ -94,7 +109,7 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
     pid_t pid = fork();
     if (pid < 0) {
         log_line(w->tag, "Job %u: fork failed: %s", id, strerror(errno));
-        send_result(w, id, a->attempt, JOB_FAILED, END_START_FAILED, 0, 0, "fork failed");
+        send_result(w, id, a->attempt, JOB_FAILED, END_START_FAILED, 0, 0, "fork failed", NULL);
         return;
     }
     if (pid == 0)
@@ -111,17 +126,23 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
     send_msg(w->fd, MSG_JOB_STARTED, 0, &st, sizeof st);
 }
 
-#ifdef __APPLE__
-/* macOS ignores RLIMIT_AS, so -ram is enforced by watching how much memory the
-   job really holds. 0 if the process cannot be read (it is probably gone). */
-static uint64_t resident_bytes(pid_t pid)
+/* Fill `out` with the latest figures of the running jobs (at most `max`), in wire
+   order. Returns how many. Jobs we have not managed to look at yet are left out. */
+size_t jobs_telemetry(const worker_ctx_t *w, job_telemetry_t *out, size_t max)
 {
-    struct proc_taskinfo ti;
-    if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, sizeof ti) != (int)sizeof ti)
-        return 0;
-    return ti.pti_resident_size;
+    size_t n = 0;
+    for (size_t i = 0; i < w->njobs && n < max; i++) {
+        const running_job_t *j = &w->jobs[i];
+        if (!j->have_sample)
+            continue;
+        out[n].job_id      = htonl(j->job_id);
+        out[n].page_faults = pack64(j->sample.page_faults);
+        out[n].cpu_time_ms = pack64(j->sample.cpu_ms);
+        out[n].ram_mb      = htonl(ram_mb_of(j->sample.ram_bytes));
+        n++;
+    }
+    return n;
 }
-#endif
 
 /* KILL_JOB from the scheduler (cancel, later preemption). The job is not removed
    here: it dies, jobs_reap() collects it and reports the reason we recorded. */
@@ -139,20 +160,31 @@ void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason)
     log_line(w->tag, "Job %u: asked to kill it, but it is not running here (finished already?)", job_id);
 }
 
-/* Called every tick: enforce the wall-clock limit (and, on macOS, the memory
-   limit), forward fresh output. */
+/* Called every tick: look inside each job (its figures go out with the next
+   heartbeat), enforce the wall-clock limit (and, on macOS, the memory limit),
+   forward fresh output. */
 void jobs_tick(worker_ctx_t *w)
 {
     time_t now = time(NULL);
     for (size_t i = 0; i < w->njobs; i++) {
         running_job_t *j = &w->jobs[i];
+        proc_sample_t sm;
+        if (proc_sample(j->pid, &sm) == 0) {            /* fails once it is gone: keep the last look */
+            j->sample = sm;
+            j->have_sample = true;
+            if (sm.ram_bytes > j->ram_peak_bytes)
+                j->ram_peak_bytes = sm.ram_bytes;
+        }
+
         if (!j->timed_out && now >= j->deadline) {
             log_line(w->tag, "Job %u reached its %us time limit, killing it", j->job_id, j->time_sec);
             j->timed_out = true;
             kill(-j->pid, SIGKILL);                     /* the whole group, not just the first process */
         }
 #ifdef __APPLE__
-        if (!j->timed_out && !j->over_memory && resident_bytes(j->pid) > ((uint64_t)j->ram_mb << 20)) {
+        /* macOS ignores RLIMIT_AS, so -ram is enforced by watching what the job really holds. */
+        if (!j->timed_out && !j->over_memory && j->have_sample &&
+            j->sample.ram_bytes > ((uint64_t)j->ram_mb << 20)) {
             log_line(w->tag, "Job %u is using more than its %uMB, killing it", j->job_id, j->ram_mb);
             j->over_memory = true;
             kill(-j->pid, SIGKILL);
@@ -183,7 +215,8 @@ void jobs_reap(worker_ctx_t *w)
 {
     for (size_t i = 0; i < w->njobs; ) {
         int status;
-        pid_t r = waitpid(w->jobs[i].pid, &status, WNOHANG);
+        struct rusage ru;
+        pid_t r = wait4(w->jobs[i].pid, &status, WNOHANG, &ru);   /* ru: what it used, now it is over */
         if (r == 0) { i++; continue; }                  /* still running */
 
         running_job_t rj = w->jobs[i];
@@ -228,7 +261,24 @@ void jobs_reap(worker_ctx_t *w)
 
         kill(-rj.pid, SIGKILL);                         /* nothing the job started may outlive it */
         job_output_flush(w, &rj, FINAL_MAX_CHUNKS);     /* output first, then the verdict */
-        send_result(w, rj.job_id, rj.attempt, outcome, reason, code, sig, diag);
+
+        /* The kernel's own totals are exact, unlike our looks every half second.
+           (ru_maxrss is in kilobytes on Linux, bytes on macOS.) If waiting failed there is
+           no rusage, and the last look will have to do. */
+        job_stats_t stats = { rj.ram_peak_bytes, rj.sample.page_faults, rj.sample.cpu_ms };
+        if (r > 0) {
+#ifdef __APPLE__
+            uint64_t maxrss = (uint64_t)ru.ru_maxrss;
+#else
+            uint64_t maxrss = (uint64_t)ru.ru_maxrss * 1024;
+#endif
+            if (maxrss > stats.peak_ram_bytes)
+                stats.peak_ram_bytes = maxrss;
+            stats.page_faults = (uint64_t)ru.ru_minflt + (uint64_t)ru.ru_majflt;
+            stats.cpu_ms = (uint64_t)ru.ru_utime.tv_sec * 1000 + (uint64_t)ru.ru_utime.tv_usec / 1000 +
+                           (uint64_t)ru.ru_stime.tv_sec * 1000 + (uint64_t)ru.ru_stime.tv_usec / 1000;
+        }
+        send_result(w, rj.job_id, rj.attempt, outcome, reason, code, sig, diag, &stats);
         job_dir_remove(rj.job_id);
     }
 }

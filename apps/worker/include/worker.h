@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include <time.h>
+#include "procstat.h"
 #include "protocol_defs.h"
 
 #define REGISTER_REQ_ID        1u
@@ -44,6 +45,9 @@ typedef struct {
     uint8_t  kill_reason;/* kill_reason_t if the scheduler told us to kill it, 0 if not */
     uint32_t ram_mb;     /* the job's -ram limit */
     bool     over_memory;/* macOS only: killed for using more resident memory than ram_mb */
+    proc_sample_t sample;        /* the latest look inside the process */
+    bool     have_sample;        /* false until the first look worked */
+    uint64_t ram_peak_bytes;     /* the most memory any look has seen */
     off_t    sent;       /* bytes of output.log already forwarded */
 } running_job_t;
 
@@ -79,6 +83,7 @@ void job_dir_remove(uint32_t job_id);                                      /* rm
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);
 void ctx_free(worker_ctx_t *w);
 void job_start(worker_ctx_t *w, const assign_job_t *a);  /* fork + exec, sends JOB_STARTED */
+size_t jobs_telemetry(const worker_ctx_t *w, job_telemetry_t *out, size_t max); /* latest figures, for the heartbeat */
 void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason); /* the scheduler said so: SIGKILL the job */
 void jobs_tick(worker_ctx_t *w);                         /* kill overdue jobs, forward new output */
 void jobs_reap(worker_ctx_t *w);                         /* finished children -> JOB_RESULT */
