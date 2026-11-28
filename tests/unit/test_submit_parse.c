@@ -81,6 +81,21 @@ static void test_bad_dependencies(void)
     puts("ok  malformed dependency lists and group ids are refused");
 }
 
+static void test_every(void)
+{
+    submit_t j;
+    char err[300];
+    CHECK(parse(BASE, &j, err, sizeof err) == 0 && ntohl(j.every_sec) == 0); /* a normal job */
+    CHECK(parse(BASE " -every 30", &j, err, sizeof err) == 0 && ntohl(j.every_sec) == 30);
+    CHECK(parse(BASE " -every 0", &j, err, sizeof err) == -1);
+    CHECK(parse(BASE " -every x", &j, err, sizeof err) == -1);
+    CHECK(parse(BASE " -every", &j, err, sizeof err) == -1);
+    /* the other flags still work next to it: they apply to every copy */
+    CHECK(parse(BASE " -every 10 -group 4 -gpu 1", &j, err, sizeof err) == 0);
+    CHECK(ntohl(j.every_sec) == 10 && ntohl(j.group_id) == 4 && ntohl(j.gpu) == 1);
+    puts("ok  -every makes a cron template request, 0 and junk are refused");
+}
+
 static void test_too_many(void)
 {
     submit_t j;
@@ -106,6 +121,7 @@ int main(void)
     test_basics();
     test_dependencies();
     test_bad_dependencies();
+    test_every();
     test_too_many();
     return 0;
 }

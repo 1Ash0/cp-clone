@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define SUBMIT_USAGE "usage: submit <binary> -cores N -ram MB -time SEC -prio 1-3 [-gpu N]\n" \
-                     "                       [-depends-on 1,2,g3] [-group N]"
+                     "                       [-depends-on 1,2,g3] [-group N] [-every SEC]"
 
 static int parse_num(const char *s, uint32_t *out)
 {
@@ -62,7 +62,7 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
     memset(out, 0, sizeof *out);
     snprintf(out->binary, sizeof out->binary, "%s", argv[1]);
 
-    uint32_t cores = 0, ram = 0, secs = 0, gpu = 0, prio = 0, group = 0;   /* 0 = not given */
+    uint32_t cores = 0, ram = 0, secs = 0, gpu = 0, prio = 0, group = 0, every = 0;   /* 0 = not given */
     for (int i = 2; i < argc; i += 2) {
         if (!strcmp(argv[i], "-depends-on")) {
             if (i + 1 >= argc) { fail(err, cap, "-depends-on", "(missing)"); return -1; }
@@ -72,6 +72,7 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
 
         uint32_t *dst = NULL;
         if      (!strcmp(argv[i], "-group")) dst = &group;
+        else if (!strcmp(argv[i], "-every")) dst = &every;
         else if (!strcmp(argv[i], "-cores")) dst = &cores;
         else if (!strcmp(argv[i], "-ram"))   dst = &ram;
         else if (!strcmp(argv[i], "-time"))  dst = &secs;
@@ -79,7 +80,8 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
         else if (!strcmp(argv[i], "-gpu"))   dst = &gpu;
         else { fail(err, cap, "option", argv[i]); return -1; }
 
-        if (i + 1 >= argc || parse_num(argv[i + 1], dst) || (dst == &group && group == 0)) {
+        if (i + 1 >= argc || parse_num(argv[i + 1], dst) ||
+            ((dst == &group || dst == &every) && *dst == 0)) {   /* both must be positive */
             fail(err, cap, argv[i], i + 1 < argc ? argv[i + 1] : "(missing)");
             return -1;
         }
@@ -88,6 +90,7 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
     if (prio < 1 || prio > 3)    { snprintf(err, cap, "-prio is required: 1 (highest), 2 or 3 (lowest)"); return -1; }
 
     out->group_id = htonl(group);   /* 0: no group */
+    out->every_sec = htonl(every);  /* 0: a normal job; otherwise a cron template */
     out->cores    = htonl(cores);
     out->ram_mb   = htonl(ram);
     out->time_sec = htonl(secs);

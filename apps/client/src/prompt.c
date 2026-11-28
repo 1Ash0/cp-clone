@@ -51,7 +51,9 @@ static void print_submit_resp(const uint8_t *p, uint32_t len)
     memcpy(&r, p, sizeof r);
     r.message[sizeof r.message - 1] = '\0';
 
-    if (r.err == ERR_OK && r.state == JOB_WAITING) {
+    if (r.err == ERR_OK && r.is_cron)
+        printf("[Client] Recurring job registered.\n[Client] Cron ID assigned: %u\n", ntohl(r.id));
+    else if (r.err == ERR_OK && r.state == JOB_WAITING) {
         /* "(WAITING on Job 1)", "(WAITING on Jobs 1, 2, 3)", "(WAITING on Jobs 1, 2, ...)" */
         char list[160] = "";
         size_t used = 0;
@@ -105,6 +107,29 @@ static void print_status(const uint8_t *p, uint32_t len)
     if (worker) printf("[Job %u] Assigned to: Worker %u\n", id, worker);
     else        printf("[Job %u] Assigned to: None\n", id);
     if (r.reason[0]) printf("[Job %u] Reason: %s\n", id, r.reason);
+}
+
+static void print_crons(const uint8_t *p, uint32_t len)
+{
+    crons_resp_t head;
+    if (len < sizeof head) { puts("bad CRONS reply"); return; }
+    memcpy(&head, p, sizeof head);
+    uint32_t count = ntohl(head.count);
+    if (len != sizeof head + (size_t)count * sizeof(cron_info_t)) { puts("bad CRONS reply"); return; }
+
+    puts("--- Recurring Jobs ---");
+    printf("%-6s %-9s %-6s %-12s %s\n", "ID", "Every", "Runs", "User", "Command");
+    if (count == 0) puts("(none)");
+    for (uint32_t i = 0; i < count; i++) {
+        cron_info_t c;
+        memcpy(&c, p + sizeof head + i * sizeof c, sizeof c);
+        c.user[sizeof c.user - 1] = '\0';
+        c.command[sizeof c.command - 1] = '\0';
+        char every[24];
+        snprintf(every, sizeof every, "%us", ntohl(c.every_sec));
+        printf("%-6u %-9s %-6u %-12s %s\n", ntohl(c.id), every, ntohl(c.runs), c.user, c.command);
+    }
+    puts("----------------------");
 }
 
 /* The scheduler's answer to cancel (and later migrate): a sentence, plus an error code. */
@@ -239,7 +264,18 @@ static int run_command(int fd, char *line)
     if (!strcmp(cmd, "nodes"))
         return send_request(fd, MSG_NODES_REQ, NULL, 0);
 
-    if (!strcmp(cmd, "logs")) {
+    if (!strcmp(cmd, "crons"))
+        return send_request(fd, MSG_CRONS_REQ, NULL, 0);
+    if (!strcmp(cmd, "cancel-cron")) {
+        char *end = NULL;
+        unsigned long id = argc == 2 ? strtoul(argv[1], &end, 10) : 0;
+        if (id == 0 || *end || id > UINT32_MAX) {
+            puts("usage: cancel-cron <template_id>");
+        } else {
+            cancel_cron_req_t rq = { .template_id = htonl((uint32_t)id) };
+            return send_request(fd, MSG_CANCEL_CRON_REQ, &rq, sizeof rq);
+        }
+    } else if (!strcmp(cmd, "logs")) {
         char *end = NULL;
         bool follow = argc == 3 && !strcmp(argv[2], "-f");
         unsigned long id = (argc == 2 || follow) ? strtoul(argv[1], &end, 10) : 0;
@@ -273,7 +309,7 @@ static int run_command(int fd, char *line)
             return send_request(fd, MSG_SUBMIT, &job, sizeof job);
         puts(err);
     } else if (!strcmp(cmd, "help")) {
-        puts("Commands: submit, status, cancel, logs, nodes, help, exit");
+        puts("Commands: submit, status, cancel, logs, crons, cancel-cron, nodes, help, exit");
     } else {
         printf("Unknown command '%s'. Type 'help'.\n", cmd);
     }
@@ -330,6 +366,8 @@ client_exit_t client_run(int fd)
                 print_status(buf, hdr.length);
             else if (hdr.type == MSG_GENERIC_RESP)
                 print_generic(buf, hdr.length);
+            else if (hdr.type == MSG_CRONS_RESP)
+                print_crons(buf, hdr.length);
             else if (hdr.type == MSG_LOG_DATA || hdr.type == MSG_LOG_END) {
                 prompt_again = false;           /* text arrives in pieces: prompt after the last */
                 if (logs.ignore_req && hdr.req_id == logs.ignore_req)
