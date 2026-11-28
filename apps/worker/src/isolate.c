@@ -88,8 +88,10 @@ void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint
 #else
     (void)ram_mb;
 #endif
-    /* RLIMIT_NPROC counts every process of that user, so as ourselves (not
-       root) it would count our whole desktop. Only meaningful as "nobody". */
-    if (u->drop)
-        limit(RLIMIT_NPROC, NPROC_LIMIT, NPROC_LIMIT, "RLIMIT_NPROC");
+    /* Fork-bomb guard. RLIMIT_NPROC counts processes per user, not per job, so all
+       jobs (all "nobody") share this budget. Set after setuid on purpose: a limit
+       that is already exceeded makes a later setuid or exec fail. Without root the
+       jobs run as you, so the limit counts all your processes: a job can then fail
+       to fork at once, which is the "single-process programs" caveat of the spec. */
+    limit(RLIMIT_NPROC, NPROC_LIMIT, NPROC_LIMIT, "RLIMIT_NPROC");
 }

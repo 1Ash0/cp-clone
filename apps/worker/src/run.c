@@ -156,7 +156,7 @@ void jobs_reap(worker_ctx_t *w)
             snprintf(diag, sizeof diag, "Lost track of the process: %s", strerror(errno));
         } else if (rj.timed_out) {
             reason = END_TIMEOUT;
-            snprintf(diag, sizeof diag, "Killed: exceeded the %us time limit", rj.time_sec);
+            snprintf(diag, sizeof diag, "Wall-clock timeout exceeded (%us limit)", rj.time_sec);
         } else if (WIFEXITED(status)) {
             code = WEXITSTATUS(status);
             outcome = code == 0 ? JOB_COMPLETED : JOB_FAILED;
@@ -168,7 +168,14 @@ void jobs_reap(worker_ctx_t *w)
             }
         } else {
             sig = WTERMSIG(status);
-            snprintf(diag, sizeof diag, "Killed by signal %d (%s)", sig, strsignal(sig));
+            if (sig == SIGXCPU) {
+                /* RLIMIT_CPU fired, and it equals -time, so this is the same timeout
+                   as the wall-clock one, just noticed by the kernel first. */
+                reason = END_TIMEOUT;
+                snprintf(diag, sizeof diag, "Wall-clock timeout exceeded (%us limit)", rj.time_sec);
+            } else {
+                snprintf(diag, sizeof diag, "Killed by signal %d (%s)", sig, strsignal(sig));
+            }
         }
         log_line(w->tag, "Job %u finished: %s", rj.job_id, diag);
 
