@@ -1,0 +1,63 @@
+# Distributed Compute Cluster
+
+A small compute cluster written in C over plain TCP. Users submit programs
+through a **client**; a central **scheduler** queues them and picks a
+**worker**, which runs each job under resource limits and sends the output
+back.
+
+```
+Client ──submit/status/logs──▶ Scheduler ──assign job + binary──▶ Worker
+Client ◀──[Event], output──── Scheduler ◀──heartbeats, output──── Worker
+```
+
+Clients and workers never talk directly; everything goes through the scheduler.
+
+## Build
+
+Needs a C compiler and `make` (Linux or macOS; on Windows use WSL).
+
+```bash
+make                  # builds ./scheduler ./worker ./client at the repo root
+make scheduler        # build just one program
+make CC=clang         # choose a compiler
+make SAN=1            # sanitizers (run `make clean` first)
+make unit             # build unit tests tests/unit/*.c into tests/bin/unit/
+make test             #  build all, run unit tests
+make test-integration #  run tests/scripts/integration.sh (may need sudo; local only)
+make clean
+```
+
+## Run
+
+```bash
+./scheduler 8080 PRIORITY                      # or FIFO
+sudo ./worker -cores 4 -ram 2048 -gpu 1        # finds the scheduler by UDP discovery
+sudo ./worker 127.0.0.1 8080 -cores 2 -ram 512 # explicit fallback address
+./client -user lordz
+```
+
+Workers run under `sudo` so they can drop privileges to `nobody` for jobs.
+Without root they print a warning and run jobs unprivileged.
+
+## Repository layout
+
+```
+Makefile
+infra/                  code shared by all three programs
+  include/  src/  build/    
+apps/
+  scheduler/  include/  src/  build/
+  worker/     include/  src/  build/
+  client/     include/  src/  build/
+tests/
+  unit/                 unit tests
+  scripts/              shell scenarios (smoke.sh, cluster.sh, ...)
+  bin/                  binary files
+.github/                PR template
+```
+
+## Team workflow
+
+1. Never push to `main`. One branch per task, named like `a/scheduler-fifo`.
+2. For every task: issue, branch from main (`git pull --rebase origin main first`), PR with the template, one reviewer who runs it on their own machine, merge, close the issue.
+3. Author and reviewer both run make clean && make CFLAGS_EXTRA=-Werror && make test on their own machines, then repeat once with make clean && make SAN=1 test. Paste both results into the PR.

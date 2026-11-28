@@ -1,0 +1,91 @@
+#pragma once
+/*
+ * Scheduler state: worker_t / job_t and their validated state transitions.
+ *
+ * Pure logic: nothing in state.c calls time() or touches a socket. Every
+ * function that needs the clock takes `now` as an argument, so the whole
+ * file can be unit tested (tests/unit/test_state.c).
+ *
+ * Worker transitions (DEAD is terminal; a returning worker is a NEW worker):
+ *   ALIVE     -> SUSPECTED, DRAINING
+ *   SUSPECTED -> ALIVE, DEAD
+ *   DRAINING  -> DEAD
+ *
+ * Job transitions:
+ *   WAITING -> QUEUED, CANCELLED
+ *   QUEUED  -> RUNNING, CANCELLED
+ *   RUNNING -> COMPLETED, FAILED, CANCELLED,
+ *              LOST (worker died), QUEUED (preempted / migrated)
+ *   LOST    -> QUEUED (retry), FAILED_PERMANENT (attempt cap)
+ *   COMPLETED, FAILED, CANCELLED, FAILED_PERMANENT are terminal.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "protocol_defs.h"
+
+#define SCHED_LOG_TAG "SCHEDULER"
+
+struct conn; /* conn.h; worker_t only keeps a pointer */
+
+typedef struct worker
+{
+    uint32_t id; /* 1001, 1002, ... never reused */
+    worker_state_t state;
+    time_t state_since;
+    time_t registered_at;
+
+    uint32_t cores_total, cores_free;
+    uint32_t ram_total_mb, ram_free_mb;
+    uint32_t gpu_total, gpu_free;
+
+    /* heartbeat bookkeeping (filled in by the fault-tolerance step) */
+    time_t last_heartbeat;
+    uint8_t missed_heartbeats;
+    uint8_t cpu_load_pct;
+    uint16_t running_jobs;
+
+    struct conn *conn; /* NULL once the socket is gone */
+    char addr[32];     /* "ip:port" of the TCP peer, for logs */
+} worker_t;
+
+typedef struct job
+{
+    uint32_t id;
+    job_state_t state;
+    time_t state_since;
+    time_t submitted_at;
+
+    char owner[MAX_USERNAME];
+    char command[MAX_PATH_LEN];
+    uint32_t cores, ram_mb, time_sec, gpu;
+    uint8_t prio; /* 1..3 */
+    uint8_t preemptible;
+    uint32_t group_id; /* 0 = none */
+
+    uint8_t attempt;         /* 1-based once first assigned; MAX_ATTEMPTS cap */
+    uint32_t worker_id;      /* 0 = not placed */
+    uint32_t excluded_worker; /* migration: do not pick this worker, 0 = none */
+
+    uint32_t *deps; /* expanded dependency ids (heap), NULL if none */
+    uint32_t n_deps;
+} job_t;
+
+/* Pure table lookups. Same-state "transitions" are invalid. */
+bool worker_transition_valid(worker_state_t from, worker_state_t to);
+bool job_transition_valid(job_state_t from, job_state_t to);
+
+void worker_init(worker_t *w, uint32_t id, uint32_t cores, uint32_t ram_mb,
+                 uint32_t gpu, time_t now);
+
+/* Validate, apply, log "[SCHEDULER] Worker 1001: ALIVE -> SUSPECTED".
+ * Returns 0 on success. An invalid transition is logged, leaves the state
+ * untouched and returns -1. */
+int worker_set_state(worker_t *w, worker_state_t to, time_t now);
+
+/* `initial` must be JOB_QUEUED or JOB_WAITING (creation is not a transition). */
+void job_init(job_t *j, uint32_t id, job_state_t initial, time_t now);
+void job_free(job_t *j); /* releases j->deps */
+int job_set_state(job_t *j, job_state_t to, time_t now);

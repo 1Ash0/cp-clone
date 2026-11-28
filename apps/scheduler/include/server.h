@@ -1,0 +1,63 @@
+#pragma once
+/*
+ * Single-threaded poll() event loop. The 1-second scheduling tick is the
+ * poll() timeout (SCHED_TICK_SEC). Handlers never block and never call
+ * time(): the loop reads the clock once per pass and passes `now` down.
+ */
+
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "conn.h"
+#include "protocol_defs.h"
+#include "state.h"
+
+#define SCHED_MAX_CONNS 1000 /* stay under a default 1024-fd ulimit */
+#define WORKER_ID_FIRST 1001
+
+typedef struct sched
+{
+    sched_algo_t algo;
+    uint16_t port;
+    uint16_t discovery_port; /* stored, unused for now */
+
+    int listen_fd;
+
+    conn_t **conns;
+    size_t nconns, cconns;
+
+    worker_t **workers; /* individually allocated: pointers stay valid */
+    size_t nworkers, cworkers;
+    uint32_t next_worker_id; /* starts at WORKER_ID_FIRST, never reused */
+
+    uint64_t next_conn_serial;
+    time_t last_tick;
+    volatile sig_atomic_t stop;
+} sched_t;
+
+/* Handler for one decoded frame. `payload` points into the connection's
+ * read buffer (valid only during the call, hdr->length bytes, possibly
+ * unaligned: memcpy out of it). Return 0 to keep the connection, -1 to
+ * close it. */
+typedef int (*msg_handler_fn)(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                              const uint8_t *payload, time_t now);
+
+/* ./scheduler <port> <FIFO|PRIORITY> [-discovery-port <p>]
+ * Returns 0, or -1 after logging a usage message. */
+int sched_parse_args(sched_t *s, int argc, char **argv);
+
+/* Zero the struct, then listen. Returns 0 or -1. */
+int sched_init(sched_t *s);
+
+/* Run until s->stop is set (SIGINT/SIGTERM) or poll() fails fatally. */
+void sched_run(sched_t *s);
+
+/* Close every connection and the listen socket, free all tables. */
+void sched_shutdown(sched_t *s);
+
+/* SIGINT/SIGTERM set s->stop; SIGPIPE is ignored. */
+void sched_install_signals(sched_t *s);
+
+worker_t *sched_find_worker(sched_t *s, uint32_t id);

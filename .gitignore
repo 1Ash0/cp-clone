@@ -1,0 +1,100 @@
+# ---------------------------------------------------------------
+# Project build output
+# ---------------------------------------------------------------
+# Per-component build dirs (objects + dependency files)
+build/
+**/build/
+
+/scheduler
+/worker
+/client
+
+# Test program binaries
+tests/bin/
+
+# Worker runtime data
+cache/
+**/cache/
+osn_job_*/
+output.log
+
+# ---------------------------------------------------------------
+# C build artifacts
+# ---------------------------------------------------------------
+*.o
+*.obj
+*.d
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exe
+*.out
+*.gch
+*.pch
+
+# Debug symbols / sanitizer / profiling
+*.dSYM/
+*.pdb
+*.ilk
+*.gcda
+*.gcno
+*.gcov
+gmon.out
+callgrind.out.*
+massif.out.*
+vgcore.*
+
+# Core dumps
+core
+core.*
+
+# ---------------------------------------------------------------
+# macOS
+# ---------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+
+# ---------------------------------------------------------------
+# Windows
+# ---------------------------------------------------------------
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# ---------------------------------------------------------------
+# Linux
+# ---------------------------------------------------------------
+*~
+.directory
+.Trash-*
+.nfs*
+
+# ---------------------------------------------------------------
+# Editors / IDEs
+# ---------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*.code-workspace
+.cache/
+compile_commands.json
+tags
+cscope.*
+
+# ---------------------------------------------------------------
+# Misc
+# ---------------------------------------------------------------
+*.log
+*.tmp
+*.bak
+.env

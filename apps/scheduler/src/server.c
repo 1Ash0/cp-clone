@@ -1,0 +1,435 @@
+#include "server.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "log.h"
+#include "net.h"
+
+/* ---------- args / init ---------- */
+
+static int parse_port(const char *str, uint16_t *out)
+{
+    char *end;
+    errno = 0;
+    long v = strtol(str, &end, 10);
+    if (errno || end == str || *end || v < 1 || v > 65535)
+        return -1;
+    *out = (uint16_t)v;
+    return 0;
+}
+
+static void usage(void)
+{
+    log_line(SCHED_LOG_TAG,
+             "Usage: ./scheduler <port> <FIFO|PRIORITY> [-discovery-port <p>]");
+}
+
+int sched_parse_args(sched_t *s, int argc, char **argv)
+{
+    memset(s, 0, sizeof *s);
+    s->listen_fd = -1;
+    s->discovery_port = DEFAULT_DISCOVERY_PORT;
+    s->next_worker_id = WORKER_ID_FIRST;
+
+    if (argc < 3 || parse_port(argv[1], &s->port) < 0)
+    {
+        usage();
+        return -1;
+    }
+    if (strcmp(argv[2], "FIFO") == 0)
+        s->algo = ALGO_FIFO;
+    else if (strcmp(argv[2], "PRIORITY") == 0)
+        s->algo = ALGO_PRIORITY;
+    else
+    {
+        usage();
+        return -1;
+    }
+
+    int i = 3;
+    if (i < argc && strcmp(argv[i], "-discovery-port") == 0)
+    {
+        if (i + 1 >= argc || parse_port(argv[i + 1], &s->discovery_port) < 0)
+        {
+            usage();
+            return -1;
+        }
+        i += 2;
+    }
+    if (i != argc)
+    {
+        usage();
+        return -1;
+    }
+    return 0;
+}
+
+int sched_init(sched_t *s)
+{
+    s->listen_fd = tcp_listen(s->port);
+    if (s->listen_fd < 0)
+    {
+        log_line(SCHED_LOG_TAG, "Cannot listen on port %u: %s", s->port, strerror(errno));
+        return -1;
+    }
+    if (set_nonblocking(s->listen_fd) < 0)
+    {
+        log_line(SCHED_LOG_TAG, "Cannot make listen socket non-blocking: %s", strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+/* ---------- signals ---------- */
+
+static sched_t *g_sched;
+
+static void on_stop_signal(int sig)
+{
+    (void)sig;
+    if (g_sched)
+        g_sched->stop = 1;
+}
+
+void sched_install_signals(sched_t *s)
+{
+    g_sched = s;
+    signal(SIGPIPE, SIG_IGN); /* safety net; sockets also use MSG_NOSIGNAL */
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_stop_signal; /* no SA_RESTART: poll() returns EINTR */
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+}
+
+/* ---------- worker table ---------- */
+
+worker_t *sched_find_worker(sched_t *s, uint32_t id)
+{
+    for (size_t i = 0; i < s->nworkers; i++)
+        if (s->workers[i]->id == id)
+            return s->workers[i];
+    return NULL;
+}
+
+static worker_t *add_worker(sched_t *s, uint32_t cores, uint32_t ram_mb,
+                            uint32_t gpu, time_t now)
+{
+    if (s->nworkers == s->cworkers)
+    {
+        size_t ncap = s->cworkers ? s->cworkers * 2 : 8;
+        worker_t **nw = realloc(s->workers, ncap * sizeof *nw);
+        if (!nw)
+            return NULL;
+        s->workers = nw;
+        s->cworkers = ncap;
+    }
+    worker_t *w = malloc(sizeof *w);
+    if (!w)
+        return NULL;
+    worker_init(w, s->next_worker_id++, cores, ram_mb, gpu, now);
+    s->workers[s->nworkers++] = w;
+    return w;
+}
+
+/* ---------- message handlers ---------- */
+
+static int handle_register(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                           const uint8_t *payload, time_t now)
+{
+    register_resp_t resp;
+    memset(&resp, 0, sizeof resp);
+
+    if (c->role != ROLE_UNKNOWN)
+    {
+        log_line(SCHED_LOG_TAG, "%s: duplicate REGISTER, closing", c->peer_str);
+        return -1;
+    }
+
+    register_req_t rq;
+    int bad = hdr->length < sizeof rq;
+    if (!bad)
+    {
+        memcpy(&rq, payload, sizeof rq);
+        size_t want = sizeof rq + (size_t)ntohs(rq.n_hashes) * sizeof(sha1_hex_t);
+        bad = hdr->length != want || ntohl(rq.cores) == 0 || ntohl(rq.ram_mb) == 0;
+    }
+    if (bad)
+    {
+        log_line(SCHED_LOG_TAG, "%s: malformed REGISTER, closing", c->peer_str);
+        resp.err = ERR_BAD_ARGS;
+        conn_send(c, MSG_REGISTER_RESP, hdr->req_id, &resp, sizeof resp);
+        return -1;
+    }
+
+    worker_t *w = add_worker(s, ntohl(rq.cores), ntohl(rq.ram_mb), ntohl(rq.gpu), now);
+    if (!w)
+    {
+        resp.err = ERR_INTERNAL;
+        conn_send(c, MSG_REGISTER_RESP, hdr->req_id, &resp, sizeof resp);
+        return -1;
+    }
+    snprintf(w->addr, sizeof w->addr, "%s", c->peer_str);
+    w->conn = c;
+    c->role = ROLE_WORKER;
+    c->worker_id = w->id;
+
+    log_line(SCHED_LOG_TAG, "Worker %u connected. Cores: %u, RAM: %uMB, GPU: %u",
+             w->id, w->cores_total, w->ram_total_mb, w->gpu_total);
+
+    resp.err = ERR_OK;
+    resp.worker_id = htonl(w->id);
+    return conn_send(c, MSG_REGISTER_RESP, hdr->req_id, &resp, sizeof resp);
+}
+
+/* Indexed by msg_type_t. NULL = known type, not implemented yet. */
+static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
+    [MSG_REGISTER] = handle_register,
+};
+
+static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                    const uint8_t *payload, time_t now)
+{
+    if (hdr->type >= sizeof handlers / sizeof handlers[0] ||
+        strcmp(msg_type_str(hdr->type), "?") == 0)
+    {
+        log_line(SCHED_LOG_TAG, "%s: unknown message type %u, closing",
+                 c->peer_str, hdr->type);
+        return -1;
+    }
+    msg_handler_fn h = handlers[hdr->type];
+    if (!h)
+    {
+        log_line(SCHED_LOG_TAG, "%s: %s not implemented yet, ignored",
+                 c->peer_str, msg_type_str(hdr->type));
+        return 0;
+    }
+    return h(s, c, hdr, payload, now);
+}
+
+/* ---------- connection lifecycle ---------- */
+
+/* Hook run once when a connection is closed. Stub for now: the
+ * fault-tolerance step will move the worker's jobs from here. */
+static void on_disconnect(sched_t *s, conn_t *c, time_t now)
+{
+    (void)now;
+    if (c->role == ROLE_WORKER)
+    {
+        worker_t *w = sched_find_worker(s, c->worker_id);
+        if (w)
+        {
+            w->conn = NULL;
+            log_line(SCHED_LOG_TAG, "Worker %u disconnected", w->id);
+        }
+    }
+}
+
+static int add_conn(sched_t *s, conn_t *c)
+{
+    if (s->nconns == s->cconns)
+    {
+        size_t ncap = s->cconns ? s->cconns * 2 : 16;
+        conn_t **nc = realloc(s->conns, ncap * sizeof *nc);
+        if (!nc)
+            return -1;
+        s->conns = nc;
+        s->cconns = ncap;
+    }
+    s->conns[s->nconns++] = c;
+    return 0;
+}
+
+static void accept_all(sched_t *s)
+{
+    for (;;)
+    {
+        struct sockaddr_in peer;
+        int fd = tcp_accept(s->listen_fd, &peer);
+        if (fd < 0)
+        {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return;
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM)
+                log_line(SCHED_LOG_TAG, "accept: %s", strerror(errno));
+            return; /* retry on the next poll() pass */
+        }
+        if (s->nconns >= SCHED_MAX_CONNS)
+        {
+            log_line(SCHED_LOG_TAG, "Too many connections, refusing a new one");
+            close(fd);
+            continue;
+        }
+        conn_t *c = NULL;
+        if (set_nonblocking(fd) < 0 ||
+            (c = conn_new(fd, &peer, ++s->next_conn_serial)) == NULL)
+        {
+            close(fd);
+            continue;
+        }
+        if (add_conn(s, c) < 0)
+            conn_free(c); /* also closes fd */
+    }
+}
+
+static void on_readable(sched_t *s, conn_t *c, time_t now)
+{
+    if (conn_fill(c) < 0)
+    {
+        c->dead = true;
+        return;
+    }
+    while (!c->dead)
+    {
+        msg_hdr_t hdr;
+        const uint8_t *payload;
+        size_t used;
+        int rc = frame_extract(c->rbuf, c->rlen, &hdr, &payload, &used);
+        if (rc == 0)
+            break;
+        if (rc < 0)
+        {
+            log_line(SCHED_LOG_TAG, "%s: oversized or corrupt frame, closing",
+                     c->peer_str);
+            c->dead = true;
+            break;
+        }
+        if (dispatch(s, c, &hdr, payload, now) < 0)
+            c->dead = true;
+        conn_consume(c, used); /* payload dangles after this */
+    }
+}
+
+static void sweep_dead(sched_t *s, time_t now)
+{
+    size_t i = 0;
+    while (i < s->nconns)
+    {
+        conn_t *c = s->conns[i];
+        if (!c->dead)
+        {
+            i++;
+            continue;
+        }
+        on_disconnect(s, c, now);
+        conn_free(c);
+        s->conns[i] = s->conns[--s->nconns];
+    }
+}
+
+/* ---------- main loop ---------- */
+
+/* Placeholder: the scheduling pass lands here (needs only `now`). */
+static void sched_tick(sched_t *s, time_t now)
+{
+    (void)s;
+    (void)now;
+}
+
+void sched_run(sched_t *s)
+{
+    struct pollfd *pfds = NULL;
+    size_t pcap = 0;
+
+    s->last_tick = time(NULL);
+
+    while (!s->stop)
+    {
+        size_t need = s->nconns + 1;
+        if (need > pcap)
+        {
+            size_t ncap = pcap ? pcap * 2 : 32;
+            while (ncap < need)
+                ncap *= 2;
+            struct pollfd *np = realloc(pfds, ncap * sizeof *np);
+            if (!np)
+            {
+                log_line(SCHED_LOG_TAG, "Out of memory in event loop");
+                break;
+            }
+            pfds = np;
+            pcap = ncap;
+        }
+
+        pfds[0].fd = s->listen_fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        for (size_t i = 0; i < s->nconns; i++)
+        {
+            pfds[i + 1].fd = s->conns[i]->fd;
+            pfds[i + 1].events = POLLIN | (conn_wants_write(s->conns[i]) ? POLLOUT : 0);
+            pfds[i + 1].revents = 0;
+        }
+
+        int n = poll(pfds, (nfds_t)need, SCHED_TICK_SEC * 1000);
+        if (n < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            log_line(SCHED_LOG_TAG, "poll: %s", strerror(errno));
+            break;
+        }
+        time_t now = time(NULL);
+
+        if (n > 0)
+        {
+            /* Existing connections first: handlers only mark conns dead,
+             * so indices stay valid until sweep_dead(). */
+            for (size_t i = 0; i < s->nconns; i++)
+            {
+                conn_t *c = s->conns[i];
+                short re = pfds[i + 1].revents;
+                if (c->dead || !re)
+                    continue;
+                if (re & (POLLERR | POLLNVAL))
+                {
+                    c->dead = true;
+                    continue;
+                }
+                if (re & (POLLIN | POLLHUP))
+                    on_readable(s, c, now);
+                if (!c->dead && (re & POLLOUT))
+                    conn_flush(c);
+            }
+            if (pfds[0].revents & POLLIN)
+                accept_all(s);
+        }
+
+        sweep_dead(s, now);
+
+        if (now - s->last_tick >= SCHED_TICK_SEC)
+        {
+            s->last_tick = now;
+            sched_tick(s, now);
+        }
+    }
+    free(pfds);
+}
+
+void sched_shutdown(sched_t *s)
+{
+    for (size_t i = 0; i < s->nconns; i++)
+        conn_free(s->conns[i]);
+    free(s->conns);
+    s->conns = NULL;
+    s->nconns = s->cconns = 0;
+
+    for (size_t i = 0; i < s->nworkers; i++)
+        free(s->workers[i]);
+    free(s->workers);
+    s->workers = NULL;
+    s->nworkers = s->cworkers = 0;
+
+    if (s->listen_fd >= 0)
+        close(s->listen_fd);
+    s->listen_fd = -1;
+}
