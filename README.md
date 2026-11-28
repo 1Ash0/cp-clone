@@ -39,6 +39,32 @@ sudo ./worker 127.0.0.1 8080 -cores 2 -ram 512 # explicit fallback address
 Workers run under `sudo` so they can drop privileges to `nobody` for jobs.
 Without root they print a warning and run jobs unprivileged.
 
+### Client commands
+
+```
+submit <program> -cores N -ram MB -time SEC -prio 1-3 [-gpu N]
+                 [-depends-on 1,2,g3] [-group N] [-every SEC] [-preemptible]
+status <id>           state, worker, memory / page faults / CPU time, failure reason
+cancel <id>           queued, waiting or running jobs; only the owner
+logs <id> [-f]        what the job printed; -f follows live (Ctrl+C returns to the prompt)
+nodes                 the workers and their free cores, RAM, GPUs
+crons / cancel-cron <id>   recurring jobs (`submit ... -every SEC`)
+```
+
+`<program>` is either a bare command found in PATH (`ls`) or a path to a file. A file is sent
+to the worker once, named by its SHA-1, and cached there; later jobs for the same program
+send only the hash.
+
+### Worker
+
+`drain` on a worker's stdin (or Ctrl+C) stops new jobs, lets the running ones finish, then
+leaves cleanly.
+
+| Environment variable | Meaning | Default |
+|---|---|---|
+| `OSN_CACHE_DIR` | where the worker keeps received programs (give each worker on one machine its own) | `cache` |
+| `OSN_CACHE_SIZE_MB` | cache size limit; least recently used programs are evicted | `512` |
+
 ## Repository layout
 
 ```
