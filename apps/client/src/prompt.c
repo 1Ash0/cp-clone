@@ -83,28 +83,29 @@ static void print_event(const uint8_t *p, uint32_t len)
     printf("\n%s\n", ev.text);
 }
 
+/* What a command (or a send) tells the loop to do next. */
+enum { CMD_CONTINUE = 0, CMD_QUIT, CMD_DISCONNECTED };
+
 /* Send a request and leave the prompt for the reply to bring back. */
 static int send_request(int fd, uint16_t type, const void *payload, uint32_t len)
 {
-    if (send_msg(fd, type, next_req_id++, payload, len) < 0) {
-        puts("Lost connection to the scheduler.");
-        return 1;
-    }
-    return 0;
+    if (send_msg(fd, type, next_req_id++, payload, len) < 0)
+        return CMD_DISCONNECTED;
+    return CMD_CONTINUE;
 }
 
-/* One command line. Returns 1 to quit, 0 to keep going. */
+/* One command line: CMD_CONTINUE, CMD_QUIT or CMD_DISCONNECTED. */
 static int run_command(int fd, char *line)
 {
     char *argv[16];
     int argc = 0;
     for (char *t = strtok(line, " \t\r"); t && argc < 16; t = strtok(NULL, " \t\r"))
         argv[argc++] = t;
-    if (argc == 0) { show_prompt(); return 0; }
+    if (argc == 0) { show_prompt(); return CMD_CONTINUE; }
 
     const char *cmd = argv[0];
     if (!strcmp(cmd, "exit") || !strcmp(cmd, "quit"))
-        return 1;
+        return CMD_QUIT;
     if (!strcmp(cmd, "nodes"))
         return send_request(fd, MSG_NODES_REQ, NULL, 0);
 
@@ -129,13 +130,14 @@ static int run_command(int fd, char *line)
         printf("Unknown command '%s'. Type 'help'.\n", cmd);
     }
     show_prompt();
-    return 0;
+    return CMD_CONTINUE;
 }
 
-void client_run(int fd)
+client_exit_t client_run(int fd)
 {
     uint8_t *buf = malloc(MAX_PAYLOAD);          /* big enough for any reply */
-    if (!buf) return;
+    if (!buf) return CLIENT_QUIT;
+    client_exit_t why = CLIENT_QUIT;
 
     char line[256];
     size_t llen = 0;
@@ -156,13 +158,15 @@ void client_run(int fd)
             }
             line[llen] = '\0';
             llen = 0;
-            if (run_command(fd, line)) break;
+            int next = run_command(fd, line);
+            if (next == CMD_QUIT) break;
+            if (next == CMD_DISCONNECTED) { why = CLIENT_DISCONNECTED; break; }
         }
 
         if (pf[1].revents & (POLLIN | POLLHUP | POLLERR)) {
             msg_hdr_t hdr;
             if (recv_msg(fd, &hdr, buf, MAX_PAYLOAD) < 0) {
-                puts("\nScheduler closed the connection.");
+                why = CLIENT_DISCONNECTED;
                 break;
             }
             if (hdr.type == MSG_NODES_RESP)
@@ -179,4 +183,5 @@ void client_run(int fd)
         }
     }
     free(buf);
+    return why;
 }

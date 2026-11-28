@@ -39,8 +39,9 @@ int client_log_in(int fd, const char *preset, char *user, size_t cap);
    (argv[0] is "submit") into a wire struct. 0 ok, -1 with a message in `err` */
 int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap);
 
-/* prompt.c: the "client>" loop over stdin and the socket.
-   Returns when the user exits or the scheduler goes away. */
-void client_run(int fd);
+/* prompt.c: the "client>" loop over stdin and the socket. Returns why it ended:
+   the user quit (or stdin closed), or the connection to the scheduler broke. */
+typedef enum { CLIENT_QUIT, CLIENT_DISCONNECTED } client_exit_t;
+client_exit_t client_run(int fd);
 
 #endif
