@@ -104,6 +104,9 @@ static void print_status(const uint8_t *p, uint32_t len)
             printf(", and %u more", ntohl(r.waiting_total) - r.n_waiting_on);
         puts("");
     }
+    if (ntohl(r.ckpt_number))
+        printf("- Checkpoint: #%u, %u bytes, saved %us ago\n", ntohl(r.ckpt_number), ntohl(r.ckpt_size),
+               ntohl(r.ckpt_age_sec));
     if (worker) printf("[Job %u] Assigned to: Worker %u\n", id, worker);
     else        printf("[Job %u] Assigned to: None\n", id);
     if (r.reason[0]) printf("[Job %u] Reason: %s\n", id, r.reason);
