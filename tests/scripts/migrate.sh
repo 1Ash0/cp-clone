@@ -16,7 +16,7 @@ OUT=$(mktemp -d)
 BIN=/tmp/osn_testbin
 PIDS=()
 stop_all() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; pkill -x counter 2>/dev/null; pkill -9 -x stubborn 2>/dev/null; }
-trap 'stop_all; sleep 0.3; rm -rf "$OUT" /tmp/osn_job_1' EXIT
+trap 'stop_all; sleep 0.3; rm -rf "$OUT" /tmp/osn_job_1 /tmp/osn_job_2' EXIT
 
 mkdir -p "$BIN" && chmod 755 "$BIN" && cp tests/bin/counter tests/bin/stubborn "$BIN/" && chmod 755 "$BIN/counter" "$BIN/stubborn"
 
