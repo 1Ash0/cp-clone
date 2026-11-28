@@ -135,7 +135,7 @@ static void print_crons(const uint8_t *p, uint32_t len)
     puts("----------------------");
 }
 
-/* The scheduler's answer to cancel (and later migrate): a sentence, plus an error code. */
+/* The scheduler's answer to cancel and migrate: a sentence, plus an error code. */
 static void print_generic(const uint8_t *p, uint32_t len)
 {
     generic_resp_t r;
@@ -293,7 +293,7 @@ static int run_command(int fd, char *line)
             logs_req_t rq = { .job_id = htonl((uint32_t)id), .follow = follow };
             return send_request(fd, MSG_LOGS_REQ, &rq, sizeof rq);
         }
-    } else if (!strcmp(cmd, "status") || !strcmp(cmd, "cancel")) {
+    } else if (!strcmp(cmd, "status") || !strcmp(cmd, "cancel") || !strcmp(cmd, "migrate")) {
         char *end = NULL;
         unsigned long id = argc == 2 ? strtoul(argv[1], &end, 10) : 0;
         if (id == 0 || *end || id > UINT32_MAX) {
@@ -301,6 +301,9 @@ static int run_command(int fd, char *line)
         } else if (!strcmp(cmd, "status")) {
             status_req_t rq = { .job_id = htonl((uint32_t)id) };
             return send_request(fd, MSG_STATUS_REQ, &rq, sizeof rq);
+        } else if (!strcmp(cmd, "migrate")) {
+            migrate_req_t rq = { .job_id = htonl((uint32_t)id) };
+            return send_request(fd, MSG_MIGRATE_REQ, &rq, sizeof rq);
         } else {
             cancel_req_t rq = { .job_id = htonl((uint32_t)id) };
             return send_request(fd, MSG_CANCEL_REQ, &rq, sizeof rq);
@@ -312,7 +315,7 @@ static int run_command(int fd, char *line)
             return send_request(fd, MSG_SUBMIT, &job, sizeof job);
         puts(err);
     } else if (!strcmp(cmd, "help")) {
-        puts("Commands: submit, status, cancel, logs, crons, cancel-cron, nodes, help, exit");
+        puts("Commands: submit, status, cancel, migrate, logs, crons, cancel-cron, nodes, help, exit");
     } else {
         printf("Unknown command '%s'. Type 'help'.\n", cmd);
     }
