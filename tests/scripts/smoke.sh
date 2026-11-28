@@ -33,10 +33,10 @@ check() {   # check <description> <pattern>
     else echo "FAIL $1"; fail=1; fi
 }
 check "nodes lists the worker"  "1001 .*ALIVE"
-check "job 1 is running"        "Job 1 is RUNNING"
-check "job 1 completed"         "Job 1 COMPLETED: Exited with code 0"
-check "job 2 failed (code 1)"   "Job 2 FAILED: Exited with code 1"
-check "job 3 failed (code 127)" "Job 3 FAILED: Exited with code 127"
+check "job 1 is running"        "Job 1 RUNNING on Worker 1001"
+check "job 1 completed"         "Job 1 COMPLETED successfully"
+check "job 2 failed (code 1)"   "Job 2 FAILED. Reason: Exited with code 1"
+check "job 3 failed (code 127)" "Job 3 FAILED. Reason: Exited with code 127"
 check "bad submit is refused"   "Submit failed\|are required"
 check "status shows state"      "\[Job 1\] Status: COMPLETED"
 check "status shows the owner"  "\[Job 1\] User: smoke"

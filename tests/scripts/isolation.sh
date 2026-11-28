@@ -44,9 +44,9 @@ check() {   # check <description> <pattern>
 }
 skip() { echo "skip $1 (needs root)"; }
 
-check "endless loop stopped"     "Job 1 FAILED: \(Killed: exceeded\|Killed by signal 24\|Killed by signal 9\)"
-check "segfault reported"        "Job 2 FAILED: Killed by signal 11"
-check "memory hog hit its limit" "Job 3 FAILED: Exited with code 3"
+check "endless loop stopped"     "Job 1 FAILED. Reason: \(Killed: exceeded\|Killed by signal 24\|Killed by signal 9\)"
+check "segfault reported"        "Job 2 FAILED. Reason: Killed by signal 11"
+check "memory hog hit its limit" "Job 3 FAILED. Reason: Exited with code 3"
 if [ "$ROOT" = 1 ]; then
     check "writes outside refused" "Job 4 COMPLETED"
     check "fork bomb limited"      "Job 5 COMPLETED"

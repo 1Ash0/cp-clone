@@ -46,9 +46,11 @@ static void print_submit_resp(const uint8_t *p, uint32_t len)
     r.message[sizeof r.message - 1] = '\0';
 
     if (r.err == ERR_OK)
-        printf("Job %u queued.\n", ntohl(r.id));
+        printf("[Client] Job submitted.\n[Client] Job ID assigned: %u\n", ntohl(r.id));
+    else if (r.err == ERR_QUEUE_FULL)
+        puts("[Client] The job queue is full. Try again later.");
     else
-        printf("Submit failed (%s): %s\n", err_str(r.err), r.message);
+        printf("[Client] Submit failed (%s): %s\n", err_str(r.err), r.message);
 }
 
 static void print_status(const uint8_t *p, uint32_t len)

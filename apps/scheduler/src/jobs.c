@@ -112,8 +112,8 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     j->preemptible = rq.preemptible;
     j->group_id = ntohl(rq.group_id);
 
-    log_line(SCHED_LOG_TAG, "Job %u queued: '%s' for %s (cores %u, RAM %uMB, %us, prio %u)",
-             j->id, j->command, j->owner, cores, ram, secs, j->prio);
+    log_line(SCHED_LOG_TAG, "Job %u SUBMITTED by %s: '%s' (cores %u, RAM %uMB, %us, prio %u)",
+             j->id, j->owner, j->command, cores, ram, secs, j->prio);
     reply_submit(c, hdr->req_id, ERR_OK, j, "Queued");
     sched_pass(s, now); /* a new job is a reason to schedule: don't wait for the tick */
     return 0;
@@ -227,7 +227,7 @@ int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     }
     log_line(SCHED_LOG_TAG, "Job %u running on worker %u (pid %u)",
              j->id, j->worker_id, ntohl(m.pid));
-    sched_event(s, j, EV_JOB_RUNNING, "[Event] Job %u is RUNNING on worker %u",
+    sched_event(s, j, EV_JOB_RUNNING, "[Event] Job %u RUNNING on Worker %u.",
                 j->id, j->worker_id);
     return 0;
 }
@@ -277,8 +277,10 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     job_set_state(j, ok ? JOB_COMPLETED : JOB_FAILED, now);
     if (!ok)
         snprintf(j->reason, sizeof j->reason, "%s", m.diagnosis);
-    sched_event(s, j, ok ? EV_JOB_COMPLETED : EV_JOB_FAILED, "[Event] Job %u %s: %s",
-                j->id, ok ? "COMPLETED" : "FAILED", m.diagnosis);
+    if (ok)
+        sched_event(s, j, EV_JOB_COMPLETED, "[Event] Job %u COMPLETED successfully.", j->id);
+    else
+        sched_event(s, j, EV_JOB_FAILED, "[Event] Job %u FAILED. Reason: %s.", j->id, j->reason);
     sched_pass(s, now); /* the job's resources are free again */
     return 0;
 }
