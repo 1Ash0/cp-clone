@@ -3,6 +3,7 @@
 #include "discover.h"
 #include "net.h"
 #include "log.h"
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -33,6 +34,14 @@ static int open_session(const client_cfg_t *cfg, const char *preset, char *user,
     return fd;
 }
 
+/* True once stdin is a pipe or file whose writer has closed it and nothing is
+   left to read. While we retry we are not reading stdin, so check it here. */
+static int input_is_gone(void)
+{
+    struct pollfd p = { .fd = STDIN_FILENO, .events = POLLIN };
+    return poll(&p, 1, 0) > 0 && (p.revents & POLLHUP) && !(p.revents & POLLIN);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -58,6 +67,8 @@ int main(int argc, char **argv)
         puts("\n[Client] Lost the connection to the scheduler. Looking for it again...");
         char again[MAX_USERNAME];
         for (fd = -1; fd < 0; ) {
+            if (input_is_gone())
+                return 0;               /* nobody is left to reconnect for */
             fd = open_session(&cfg, user, again, sizeof again);
             if (fd < 0)
                 sleep(RECONNECT_DELAY_SEC);
