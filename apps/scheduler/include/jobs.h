@@ -9,6 +9,13 @@
 
 job_t *sched_find_job(sched_t *s, uint32_t id);
 
+/* How many jobs wait for a worker (QUEUED or WAITING): what QUEUE_CAPACITY limits. */
+size_t sched_queue_depth(const sched_t *s);
+
+/* Create a job from a spec, in state `initial` (QUEUED or WAITING). The caller sets its
+ * dependencies. NULL if out of memory. */
+job_t *jobs_create(sched_t *s, const job_spec_t *spec, job_state_t initial, time_t now);
+
 /* client -> scheduler */
 int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                   const uint8_t *payload, time_t now);

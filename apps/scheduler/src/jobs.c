@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cron.h"
 #include "deps.h"
 #include "log.h"
 #include "logs.h"
@@ -21,7 +22,7 @@ job_t *sched_find_job(sched_t *s, uint32_t id)
 }
 
 /* Jobs that still wait for a worker count against QUEUE_CAPACITY. */
-static size_t count_waiting(const sched_t *s)
+size_t sched_queue_depth(const sched_t *s)
 {
     size_t n = 0;
     for (size_t i = 0; i < s->njobs; i++)
@@ -46,6 +47,23 @@ static job_t *add_job(sched_t *s, time_t now, job_state_t initial)
         return NULL;
     job_init(j, s->next_job_id++, initial, now);
     s->jobs[s->njobs++] = j;
+    return j;
+}
+
+job_t *jobs_create(sched_t *s, const job_spec_t *spec, job_state_t initial, time_t now)
+{
+    job_t *j = add_job(s, now, initial);
+    if (!j)
+        return NULL;
+    memcpy(j->owner, spec->owner, sizeof j->owner);
+    memcpy(j->command, spec->command, sizeof j->command);
+    j->cores = spec->cores;
+    j->ram_mb = spec->ram_mb;
+    j->time_sec = spec->time_sec;
+    j->gpu = spec->gpu;
+    j->prio = spec->prio;
+    j->preemptible = spec->preemptible;
+    j->group_id = spec->group_id;
     return j;
 }
 
@@ -75,6 +93,31 @@ static void reply_submit(const sched_t *s, conn_t *c, uint32_t req_id, err_code_
     conn_send(c, MSG_SUBMIT_RESP, req_id, &r, sizeof r);
 }
 
+/* `submit ... -every N`: register a template and answer with its id (not a job id). The
+ * first copy is queued at once: the template is due the moment it exists. */
+static int register_cron(sched_t *s, conn_t *c, uint32_t req_id, const job_spec_t *spec,
+                         uint32_t every, time_t now)
+{
+    uint32_t id = cron_register(s, spec, every, now);
+    if (!id)
+    {
+        reply_submit(s, c, req_id, ERR_INTERNAL, NULL, "Out of memory");
+        return 0;
+    }
+
+    submit_resp_t r;
+    memset(&r, 0, sizeof r);
+    r.err = ERR_OK;
+    r.id = htonl(id);
+    r.is_cron = 1;
+    snprintf(r.message, sizeof r.message, "Recurring job registered");
+    int rc = conn_send(c, MSG_SUBMIT_RESP, req_id, &r, sizeof r);
+
+    cron_tick(s, now); /* the first run, right away */
+    sched_pass(s, now);
+    return rc;
+}
+
 int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                   const uint8_t *payload, time_t now)
 {
@@ -96,12 +139,30 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         reply_submit(s, c, hdr->req_id, ERR_BAD_ARGS, NULL, "Invalid job parameters");
         return 0;
     }
-    if (rq.every_sec)
+    if (rq.every_sec && (rq.n_deps || rq.n_dep_groups))
     {
-        reply_submit(s, c, hdr->req_id, ERR_BAD_ARGS, NULL, "Cron jobs are not supported yet");
+        reply_submit(s, c, hdr->req_id, ERR_CRON_WITH_DEPS, NULL,
+                     "A recurring job cannot have dependencies (-every with -depends-on).");
         return 0;
     }
-    if (count_waiting(s) >= QUEUE_CAPACITY)
+
+    /* What was asked for, whether it becomes a job now or a template that makes jobs. */
+    job_spec_t spec;
+    memset(&spec, 0, sizeof spec);
+    snprintf(spec.owner, sizeof spec.owner, "%s", c->username);
+    snprintf(spec.command, sizeof spec.command, "%s", rq.binary);
+    spec.cores = cores;
+    spec.ram_mb = ram;
+    spec.time_sec = secs;
+    spec.gpu = gpu;
+    spec.prio = rq.prio;
+    spec.preemptible = rq.preemptible;
+    spec.group_id = ntohl(rq.group_id);
+
+    if (rq.every_sec)
+        return register_cron(s, c, hdr->req_id, &spec, ntohl(rq.every_sec), now);
+
+    if (sched_queue_depth(s) >= QUEUE_CAPACITY)
     {
         reply_submit(s, c, hdr->req_id, ERR_QUEUE_FULL, NULL, "Job queue is full");
         return 0;
@@ -119,7 +180,7 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         return 0;
     }
 
-    job_t *j = add_job(s, now, n_deps ? JOB_WAITING : JOB_QUEUED);
+    job_t *j = jobs_create(s, &spec, n_deps ? JOB_WAITING : JOB_QUEUED, now);
     if (!j)
     {
         free(deps);
@@ -128,15 +189,6 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     }
     j->deps = deps;
     j->n_deps = n_deps;
-    snprintf(j->owner, sizeof j->owner, "%s", c->username);
-    snprintf(j->command, sizeof j->command, "%s", rq.binary);
-    j->cores = cores;
-    j->ram_mb = ram;
-    j->time_sec = secs;
-    j->gpu = gpu;
-    j->prio = rq.prio;
-    j->preemptible = rq.preemptible;
-    j->group_id = ntohl(rq.group_id);
 
     log_line(SCHED_LOG_TAG, "Job %u SUBMITTED by %s: '%s' (cores %u, RAM %uMB, %us, prio %u)",
              j->id, j->owner, j->command, cores, ram, secs, j->prio);

@@ -104,6 +104,7 @@ static inline void setup(sched_algo_t algo)
     s.algo = algo;
     s.next_worker_id = WORKER_ID_FIRST;
     s.next_job_id = JOB_ID_FIRST;
+    s.next_cron_id = CRON_ID_FIRST;
 }
 
 static inline void teardown(void)

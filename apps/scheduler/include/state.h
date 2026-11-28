@@ -52,6 +52,28 @@ typedef struct worker
     char addr[32];     /* "ip:port" of the TCP peer, for logs */
 } worker_t;
 
+/* What a submitter asks for. A SUBMIT and a cron template both carry one. */
+typedef struct
+{
+    char owner[MAX_USERNAME];
+    char command[MAX_PATH_LEN];
+    uint32_t cores, ram_mb, time_sec, gpu;
+    uint8_t prio;
+    uint8_t preemptible;
+    uint32_t group_id; /* 0 = none */
+} job_spec_t;
+
+/* A recurring job: a copy of `spec` is queued every `every_sec` seconds. */
+typedef struct
+{
+    uint32_t id; /* template ids are their own numbering, from 1 */
+    uint32_t every_sec;
+    uint32_t runs; /* copies queued so far */
+    time_t next_run;
+    bool cancelled;
+    job_spec_t spec;
+} cron_t;
+
 typedef struct job
 {
     uint32_t id;

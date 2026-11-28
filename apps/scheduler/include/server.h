@@ -17,6 +17,7 @@
 #define SCHED_MAX_CONNS 1000 /* stay under a default 1024-fd ulimit */
 #define WORKER_ID_FIRST 1001
 #define JOB_ID_FIRST 1
+#define CRON_ID_FIRST 1
 
 /* A client following a job's output live (`logs <id> -f`). */
 typedef struct
@@ -48,6 +49,10 @@ typedef struct sched
 
     follow_t *follows;
     size_t nfollows, cfollows;
+
+    cron_t *crons; /* templates, cancelled ones included (ids are never reused) */
+    size_t ncrons, ccrons;
+    uint32_t next_cron_id; /* starts at CRON_ID_FIRST */
 
     uint64_t next_conn_serial;
     time_t last_tick;

@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "cancel.h"
+#include "cron.h"
 #include "discover.h"
 #include "health.h"
 #include "jobs.h"
@@ -44,6 +45,7 @@ int sched_parse_args(sched_t *s, int argc, char **argv)
     s->discovery_port = DEFAULT_DISCOVERY_PORT;
     s->next_worker_id = WORKER_ID_FIRST;
     s->next_job_id = JOB_ID_FIRST;
+    s->next_cron_id = CRON_ID_FIRST;
 
     if (argc < 3 || parse_port(argv[1], &s->port) < 0)
     {
@@ -450,6 +452,7 @@ static void sweep_dead(sched_t *s, time_t now)
 /* Once a second: everything time-driven runs from here. */
 static void sched_tick(sched_t *s, time_t now)
 {
+    cron_tick(s, now);           /* recurring jobs that are due join the queue */
     sched_check_workers(s, now); /* first: jobs of a dead worker are rescued... */
     sched_pass(s, now);          /* ...and can be placed in this very tick */
 }
@@ -568,6 +571,10 @@ void sched_shutdown(sched_t *s)
     free(s->follows);
     s->follows = NULL;
     s->nfollows = s->cfollows = 0;
+
+    free(s->crons);
+    s->crons = NULL;
+    s->ncrons = s->ccrons = 0;
 
     if (s->listen_fd >= 0)
         close(s->listen_fd);
