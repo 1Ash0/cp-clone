@@ -249,9 +249,99 @@ static void test_final_figures(void)
     puts("ok  a job's final report replaces the live figures with the exact ones");
 }
 
+/* ---- draining ---- */
+
+/* A message with no payload from worker w (DRAIN_NOTIFY, BYE). */
+static int send_empty(worker_t *w, uint16_t type, time_t now)
+{
+    msg_hdr_t hdr = {.type = type, .req_id = 5, .length = 0};
+    return type == MSG_BYE ? handle_bye(&s, w->conn, &hdr, NULL, now)
+                           : handle_drain_notify(&s, w->conn, &hdr, NULL, now);
+}
+
+static void test_drain_stops_new_jobs(void)
+{
+    worker_t *draining = add_worker(4, 1024);
+    int draining_peer = peer;
+    worker_t *other = add_worker(4, 1024);
+
+    CHECK(send_empty(draining, MSG_DRAIN_NOTIFY, 1) == 0);
+    CHECK(draining->state == WORKER_DRAINING);
+    msg_hdr_t hdr;
+    CHECK(recv_msg(draining_peer, &hdr, NULL, 0) == 0);
+    CHECK(hdr.type == MSG_DRAIN_ACK && hdr.req_id == 5); /* it is told the drain is registered */
+
+    job_t *j = add_job(1, 100);
+    sched_pass(&s, 2);
+    CHECK(j->state == JOB_RUNNING && j->worker_id == other->id); /* never the draining one */
+    puts("ok  a draining worker is acknowledged and gets no new jobs");
+}
+
+static void test_drain_lets_running_jobs_finish(void)
+{
+    worker_t *w = add_worker(4, 1024);
+    job_t *j = add_job(1, 100);
+    sched_pass(&s, 1);
+    CHECK(j->state == JOB_RUNNING);
+
+    CHECK(send_empty(w, MSG_DRAIN_NOTIFY, 2) == 0);
+    CHECK(heartbeat(w, 3, 0) == 0); /* it keeps sending heartbeats */
+    CHECK(w->state == WORKER_DRAINING && j->state == JOB_RUNNING); /* neither changes */
+
+    sched_check_workers(&s, 4);
+    CHECK(w->state == WORKER_DRAINING); /* a draining worker is not "SUSPECTED" either */
+    puts("ok  draining: the job keeps running, heartbeats keep it DRAINING");
+}
+
+static void test_drain_then_bye_is_clean(void)
+{
+    int lordz = add_client("lordz");
+    worker_t *w = add_worker(4, 1024);
+    conn_t *wc = w->conn;
+    CHECK(send_empty(w, MSG_DRAIN_NOTIFY, 1) == 0);
+
+    CHECK(send_empty(w, MSG_BYE, 2) == 0);
+    CHECK(w->state == WORKER_DEAD && w->conn == NULL && wc->dead);
+
+    char b;
+    CHECK(recv(lordz, &b, 1, MSG_PEEK | MSG_DONTWAIT) < 0); /* nobody is warned: this is no failure */
+    puts("ok  a drained worker leaving raises no alarm");
+}
+
+static void test_silent_draining_worker_still_dies(void)
+{
+    worker_t *w = add_worker(4, 1024);
+    CHECK(send_empty(w, MSG_DRAIN_NOTIFY, 1) == 0);
+    sched_check_workers(&s, 8); /* no heartbeats for 8 s */
+    CHECK(w->state == WORKER_DEAD);
+    puts("ok  a draining worker that goes silent is declared DEAD like any other");
+}
+
+static void test_suspected_worker_can_drain(void)
+{
+    worker_t *w = add_worker(4, 1024);
+    sched_check_workers(&s, 3);
+    CHECK(w->state == WORKER_SUSPECTED);
+    CHECK(send_empty(w, MSG_DRAIN_NOTIFY, 4) == 0);
+    CHECK(w->state == WORKER_DRAINING);
+    puts("ok  a SUSPECTED worker that asks to drain is alive, and drains");
+}
+
+static void test_bye_without_drain_is_a_loss(void)
+{
+    worker_t *w = add_worker(4, 1024);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+    CHECK(send_empty(w, MSG_BYE, 1) == 0);
+    CHECK(w->state == WORKER_DEAD && j->state == JOB_QUEUED); /* its job is rescued */
+    puts("ok  goodbye without draining counts as losing the worker");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_live_figures, test_heartbeat_length_is_checked, test_final_figures, test_ladder, test_heartbeat_revives, test_suspected_gets_no_jobs,
+    void (*tests[])(void) = {test_drain_stops_new_jobs, test_drain_lets_running_jobs_finish,
+                             test_drain_then_bye_is_clean, test_silent_draining_worker_still_dies,
+                             test_suspected_worker_can_drain, test_bye_without_drain_is_a_loss, test_live_figures, test_heartbeat_length_is_checked, test_final_figures, test_ladder, test_heartbeat_revives, test_suspected_gets_no_jobs,
                              test_owners_are_warned, test_rescue_and_retry, test_retry_limit,
                              test_only_its_running_jobs, test_rescue_ignores_full_queue};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)

@@ -89,6 +89,52 @@ int handle_heartbeat(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return rc;
 }
 
+int handle_drain_notify(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                        const uint8_t *payload, time_t now)
+{
+    (void)payload;
+    if (c->role != ROLE_WORKER || hdr->length != 0)
+    {
+        log_line(SCHED_LOG_TAG, "%s: bad DRAIN_NOTIFY, closing", c->peer_str);
+        return -1;
+    }
+    worker_t *w = sched_find_worker(s, c->worker_id);
+    if (!w || w->state == WORKER_DEAD)
+        return -1;
+
+    /* The state machine only lets ALIVE start draining. A SUSPECTED worker that
+     * speaks up is plainly alive. */
+    if (w->state == WORKER_SUSPECTED)
+        worker_set_state(w, WORKER_ALIVE, now);
+    if (w->state == WORKER_ALIVE && worker_set_state(w, WORKER_DRAINING, now) == 0)
+        log_line(SCHED_LOG_TAG, "Worker %u is draining: no new jobs, it finishes the ones it has", w->id);
+
+    return conn_send(c, MSG_DRAIN_ACK, hdr->req_id, NULL, 0); /* also if it was draining already */
+}
+
+int handle_bye(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+               const uint8_t *payload, time_t now)
+{
+    (void)payload;
+    if (c->role != ROLE_WORKER || hdr->length != 0)
+        return -1;
+    worker_t *w = sched_find_worker(s, c->worker_id);
+    if (!w)
+        return -1;
+
+    if (w->state == WORKER_DRAINING)
+    {
+        /* A drained worker leaving is not a failure: no warnings, nothing to rescue. */
+        log_line(SCHED_LOG_TAG, "Worker %u finished draining and left", w->id);
+        worker_set_state(w, WORKER_DEAD, now);
+        w->conn = NULL;
+        c->dead = true;
+        return 0;
+    }
+    sched_worker_lost(s, w, "it said goodbye without draining", now);
+    return 0;
+}
+
 void sched_check_workers(sched_t *s, time_t now)
 {
     for (size_t i = 0; i < s->nworkers; i++)
