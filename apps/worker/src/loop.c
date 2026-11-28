@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "load.h"
 #include "log.h"
 #include <poll.h>
 #include <string.h>
@@ -28,7 +29,7 @@ static int send_heartbeat(worker_ctx_t *w)
 {
     heartbeat_t hb;
     memset(&hb, 0, sizeof hb);
-    hb.cpu_load_pct = 0;                    /* real load comes with load-aware scheduling */
+    hb.cpu_load_pct = cpu_load_now();       /* lets the scheduler prefer the less busy worker */
     hb.running_jobs = htons((uint16_t)w->njobs);
     hb.n_jobs = htons(0);                   /* per-job telemetry comes with live telemetry */
     return send_msg(w->fd, MSG_HEARTBEAT, 0, &hb, sizeof hb);
