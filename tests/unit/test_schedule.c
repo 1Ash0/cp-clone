@@ -140,6 +140,70 @@ static void test_fifo_ignores_priority(void)
     puts("ok  FIFO: submission order, priority and aging ignored");
 }
 
+/* Which worker did the job land on? */
+static uint32_t placed_on(const job_t *j)
+{
+    return j->state == JOB_RUNNING ? j->worker_id : 0;
+}
+
+static void test_idle_beats_busy(void)
+{
+    worker_t *busy = add_worker(4, 512);
+    worker_t *idle = add_worker(4, 512);
+    busy->running_jobs = 1;
+    busy->cpu_load_pct = 0; /* even a quieter CPU does not make up for already running a job */
+    idle->cpu_load_pct = 90;
+
+    job_t *j = add_job(1, 100);
+    sched_pass(&s, 0);
+    CHECK(placed_on(j) == idle->id);
+    puts("ok  load-aware: an idle worker beats a busy one");
+}
+
+static void test_lower_cpu_wins(void)
+{
+    worker_t *a = add_worker(4, 512), *b = add_worker(4, 512), *c = add_worker(4, 512);
+    a->cpu_load_pct = 61;
+    b->cpu_load_pct = 8;
+    c->cpu_load_pct = 30;
+
+    job_t *j = add_job(1, 100);
+    sched_pass(&s, 0);
+    CHECK(placed_on(j) == b->id);
+    puts("ok  load-aware: among idle workers the lower CPU load wins");
+}
+
+static void test_fewer_jobs_then_lowest_id(void)
+{
+    worker_t *a = add_worker(8, 512), *b = add_worker(8, 512);
+    a->running_jobs = b->running_jobs = 1; /* both busy, same load... */
+    a->cpu_load_pct = b->cpu_load_pct = 40;
+    a->running_jobs = 3;                   /* ...but a runs more */
+
+    job_t *first = add_job(1, 100);
+    sched_pass(&s, 0);
+    CHECK(placed_on(first) == b->id); /* fewer running jobs */
+
+    a->running_jobs = b->running_jobs = 2; /* now identical in every way */
+    job_t *second = add_job(1, 100);
+    sched_pass(&s, 0);
+    CHECK(placed_on(second) == a->id); /* a tie goes to the lowest ID */
+    puts("ok  load-aware: fewer running jobs, then the lowest ID");
+}
+
+static void test_load_cannot_override_fit(void)
+{
+    worker_t *quiet_small = add_worker(1, 512);
+    worker_t *loaded_big = add_worker(8, 512);
+    quiet_small->cpu_load_pct = 0;
+    loaded_big->cpu_load_pct = 99;
+
+    job_t *j = add_job(4, 100); /* only the big worker has the cores */
+    sched_pass(&s, 0);
+    CHECK(placed_on(j) == loaded_big->id);
+    puts("ok  load-aware: only workers that qualify are compared");
+}
+
 int main(void)
 {
     setup(ALGO_FIFO);
@@ -157,6 +221,15 @@ int main(void)
     {
         setup(ALGO_PRIORITY); /* each test starts from an empty cluster */
         priority_tests[i]();
+        teardown();
+    }
+
+    void (*choice_tests[])(void) = {test_idle_beats_busy, test_lower_cpu_wins,
+                                    test_fewer_jobs_then_lowest_id, test_load_cannot_override_fit};
+    for (size_t i = 0; i < sizeof choice_tests / sizeof choice_tests[0]; i++)
+    {
+        setup(ALGO_FIFO);
+        choice_tests[i]();
         teardown();
     }
     return 0;

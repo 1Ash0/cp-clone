@@ -17,26 +17,116 @@ static bool fits(const worker_t *w, const job_t *j)
            w->gpu_free >= j->gpu;
 }
 
-/* First worker that fits; *qualified is how many did, so the log can say why
- * this one. The load-aware tie-break comes in step 9. */
-static worker_t *pick_worker(sched_t *s, const job_t *j, size_t *qualified)
+/* What settled a comparison between two qualifying workers. */
+typedef enum
 {
-    worker_t *first = NULL;
-    *qualified = 0;
+    WHY_IDLE,
+    WHY_CPU,
+    WHY_JOBS,
+    WHY_TIE
+} why_t;
+
+/* Which of two qualifying workers is the better choice: negative if a, positive
+ * if b, 0 if they are equal. The tiebreakers, in this order:
+ *   1. idle (no running jobs) over busy
+ *   2. (a cached binary over a missing one: comes with executable caching)
+ *   3. lower CPU load
+ *   4. fewer running jobs */
+static int compare_workers(const worker_t *a, const worker_t *b, why_t *why)
+{
+    bool a_idle = a->running_jobs == 0, b_idle = b->running_jobs == 0;
+    if (a_idle != b_idle)
+    {
+        *why = WHY_IDLE;
+        return a_idle ? -1 : 1;
+    }
+    if (a->cpu_load_pct != b->cpu_load_pct)
+    {
+        *why = WHY_CPU;
+        return a->cpu_load_pct < b->cpu_load_pct ? -1 : 1;
+    }
+    if (a->running_jobs != b->running_jobs)
+    {
+        *why = WHY_JOBS;
+        return a->running_jobs < b->running_jobs ? -1 : 1;
+    }
+    *why = WHY_TIE;
+    return 0;
+}
+
+/* The outcome of step 3 of the pass, with what the log needs to explain it. */
+typedef struct
+{
+    size_t qualified;            /* how many workers could take the job */
+    const worker_t *runner_up;   /* the best of the others, NULL if there was only one */
+} choice_t;
+
+/* Choose the best qualifying worker. Equal workers keep table order, so the
+ * lowest ID wins a tie. NULL if nobody qualifies. */
+static worker_t *pick_worker(sched_t *s, const job_t *j, choice_t *choice)
+{
+    worker_t *best = NULL;
+    choice->qualified = 0;
+    choice->runner_up = NULL;
+
     for (size_t i = 0; i < s->nworkers; i++)
     {
-        if (!fits(s->workers[i], j))
+        worker_t *w = s->workers[i];
+        if (!fits(w, j))
             continue;
-        if (!first)
-            first = s->workers[i];
-        (*qualified)++;
+        choice->qualified++;
+
+        why_t why;
+        if (!best)
+            best = w;
+        else if (compare_workers(w, best, &why) < 0)
+        {
+            choice->runner_up = best;
+            best = w;
+        }
+        else if (!choice->runner_up || compare_workers(w, choice->runner_up, &why) < 0)
+            choice->runner_up = w;
     }
-    return first;
+    return best;
+}
+
+/* "[SCHEDULER] Job 5 -> Worker 1002 (chosen over 1001: CPU 8% vs 61%)" */
+static void log_choice(const job_t *j, const worker_t *w, const choice_t *choice)
+{
+    const worker_t *o = choice->runner_up;
+    if (!o)
+    {
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (the only worker with enough free cores, RAM and GPU)",
+                 j->id, w->id);
+        return;
+    }
+
+    why_t why;
+    compare_workers(w, o, &why);
+    switch (why)
+    {
+    case WHY_IDLE:
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (chosen over %u: idle vs busy)", j->id, w->id, o->id);
+        break;
+    case WHY_CPU:
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (chosen over %u: CPU %u%% vs %u%%)",
+                 j->id, w->id, o->id, w->cpu_load_pct, o->cpu_load_pct);
+        break;
+    case WHY_JOBS:
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (chosen over %u: %u vs %u running jobs)",
+                 j->id, w->id, o->id, w->running_jobs, o->running_jobs);
+        break;
+    case WHY_TIE:
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (chosen over %u: no difference, lowest ID first)",
+                 j->id, w->id, o->id);
+        break;
+    }
 }
 
 /* Reserve the worker's resources, mark the job RUNNING, tell the worker. */
-static void assign(job_t *j, worker_t *w, size_t qualified, time_t now)
+static void assign(job_t *j, worker_t *w, const choice_t *choice, time_t now)
 {
+    log_choice(j, w, choice); /* before the counters change: the comparison must see what the scheduler saw */
     if (job_set_state(j, JOB_RUNNING, now) < 0)
         return;
     j->attempt++;
@@ -58,12 +148,6 @@ static void assign(job_t *j, worker_t *w, size_t qualified, time_t now)
     snprintf(a.owner, sizeof a.owner, "%s", j->owner);
     a.binary_mode = BIN_PATH_COMMAND; /* file transfer comes with caching */
 
-    if (qualified == 1)
-        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (the only worker with enough free cores, RAM and GPU)",
-                 j->id, w->id);
-    else
-        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (first of %zu qualifying workers)",
-                 j->id, w->id, qualified);
     conn_send(w->conn, MSG_ASSIGN_JOB, 0, &a, sizeof a);
 }
 
@@ -134,11 +218,11 @@ void sched_pass(sched_t *s, time_t now)
 
         /* (the preempted-job hold and the user quota checks go here) */
 
-        size_t qualified;
-        worker_t *w = pick_worker(s, j, &qualified);
+        choice_t choice;
+        worker_t *w = pick_worker(s, j, &choice);
         if (w)
         {
-            assign(j, w, qualified, now);
+            assign(j, w, &choice, now);
             continue;
         }
 
