@@ -17,6 +17,7 @@ int main(int argc, char **argv)
     job_user_t user;
     if (isolation_init(&user) < 0) return 1;     /* also prints the not-root warning */
     drain_install_sigint();                      /* Ctrl+C = drain, like typing `drain` */
+    if (cache_init() < 0) return 1;              /* the folder of programs received so far */
 
     /* A worker that loses its scheduler starts over as a brand new worker:
        discovery, connect, register (new ID). Before the very first

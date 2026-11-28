@@ -63,13 +63,16 @@ SCHEDULER_LIB_OBJ := $(filter-out %/main.o,$(SCHEDULER_OBJ))
 # The same for the client, so its command parsing can be unit tested too.
 CLIENT_LIB_OBJ := $(filter-out %/main.o,$(CLIENT_OBJ))
 
+# ...and the worker (its cache, for one).
+WORKER_LIB_OBJ := $(filter-out %/main.o,$(WORKER_OBJ))
+
 # Job programs (run BY the worker): tests/src/foo.c -> tests/bin/foo
 # Standalone, no infra, never sanitized.
 TEST_SRC := $(wildcard tests/src/*.c)
 TEST_BIN := $(patsubst tests/src/%.c,tests/bin/%,$(TEST_SRC))
 
 # Unit tests (link infra + scheduler logic): tests/unit/foo.c -> tests/bin/unit/foo
-UNIT_INC := $(INFRA_INC) -Iapps/scheduler/include -Iapps/client/include
+UNIT_INC := $(INFRA_INC) -Iapps/scheduler/include -Iapps/client/include -Iapps/worker/include
 UNIT_SRC := $(wildcard tests/unit/*.c)
 UNIT_BIN := $(patsubst tests/unit/%.c,tests/bin/unit/%,$(UNIT_SRC))
 
@@ -123,9 +126,9 @@ TOOLS_SRC := $(wildcard tests/tools/*.c)
 TOOLS_BIN := $(patsubst tests/tools/%.c,tests/bin/tools/%,$(TOOLS_SRC))
 
 # -MMD/-MP are dropped here: they would write stray .d files next to the binary.
-tests/bin/unit/%: tests/unit/%.c $(wildcard tests/unit/*.h) $(INFRA_OBJ) $(SCHEDULER_LIB_OBJ) $(CLIENT_LIB_OBJ)
+tests/bin/unit/%: tests/unit/%.c $(wildcard tests/unit/*.h) $(INFRA_OBJ) $(SCHEDULER_LIB_OBJ) $(CLIENT_LIB_OBJ) $(WORKER_LIB_OBJ)
 	@mkdir -p $(@D)
-	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $(UNIT_INC) -o $@ $< $(INFRA_OBJ) $(SCHEDULER_LIB_OBJ) $(CLIENT_LIB_OBJ) $(LDFLAGS) $(LDLIBS)
+	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $(UNIT_INC) -o $@ $< $(INFRA_OBJ) $(SCHEDULER_LIB_OBJ) $(CLIENT_LIB_OBJ) $(WORKER_LIB_OBJ) $(LDFLAGS) $(LDLIBS)
  
 
 #---- helper tools (stub worker) ----

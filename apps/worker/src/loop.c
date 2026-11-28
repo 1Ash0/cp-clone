@@ -11,14 +11,16 @@ static int on_message(worker_ctx_t *w, time_t now, time_t *heard)
 {
     *heard = now;
     msg_hdr_t hdr;
-    uint8_t buf[4096];
+    uint8_t buf[BINARY_CHUNK_SIZE + 64];                /* a program arrives in chunks of up to 64 KB */
     if (recv_msg(w->fd, &hdr, buf, sizeof buf) < 0)
         return -1;
 
     if (hdr.type == MSG_ASSIGN_JOB && hdr.length == sizeof(assign_job_t)) {
         assign_job_t a;
         memcpy(&a, buf, sizeof a);
-        job_start(w, &a);
+        job_assigned(w, &a);                            /* starts now, or when its program has arrived */
+    } else if (hdr.type == MSG_BINARY_CHUNK) {
+        binary_chunk(w, buf, hdr.length);
     } else if (hdr.type == MSG_KILL_JOB && hdr.length == sizeof(kill_job_t)) {
         kill_job_t k;
         memcpy(&k, buf, sizeof k);

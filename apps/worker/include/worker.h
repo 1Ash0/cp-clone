@@ -49,6 +49,7 @@ typedef struct {
     proc_sample_t sample;        /* the latest look inside the process */
     bool     have_sample;        /* false until the first look worked */
     uint64_t ram_peak_bytes;     /* the most memory any look has seen */
+    char     cached_hash[HASH_HEX_LEN]; /* the cached program it runs from, "" for a PATH command */
     off_t    sent;       /* bytes of output.log already forwarded */
 } running_job_t;
 
@@ -62,6 +63,8 @@ typedef struct {
     size_t         admin_len;
     running_job_t *jobs;
     size_t         njobs, cjobs;
+    struct pending_job *pending; /* jobs still waiting for their program (fetch.c) */
+    size_t         npending, cpending;
 } worker_ctx_t;
 
 /* args.c */
@@ -74,19 +77,44 @@ int worker_register(int fd, const worker_caps_t *caps, uint32_t *worker_id);
 
 /* isolate.c: keeping a job away from the rest of the machine. */
 int  isolation_init(job_user_t *u);   /* warns if not root, looks up "nobody"; -1 on error */
-/* Runs in the forked child, before exec: job dir, output.log, drop to nobody,
-   rlimits. On failure it writes the reason to output.log and exits with
-   SETUP_FAILED_EXIT. */
-void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb);
+/* Runs in the forked child, before exec: job dir, output.log, a copy of the cached
+   program (if program_src is not NULL: it goes into the job dir as ./<program_name>
+   and its path is written to exec_path), drop to nobody, rlimits. On failure it
+   writes the reason to output.log and exits with SETUP_FAILED_EXIT. */
+void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb,
+                   const char *program_src, const char *program_name, char *exec_path, size_t exec_cap);
 
 /* output.c: what the job wrote, and its leftovers. */
 void job_output_flush(worker_ctx_t *w, running_job_t *j, int max_chunks); /* new output.log bytes -> JOB_OUTPUT */
 void job_dir_remove(uint32_t job_id);                                      /* rm -rf the job's directory */
 
+/* cache.c: the folder of programs received from the scheduler, named <program>.<sha1>.
+   One cache per worker process, kept across reconnects. */
+int  cache_init(void);                                   /* folder and size limit from the environment, scans it */
+int  cache_init_at(const char *dir, uint64_t limit_bytes); /* the same with explicit values (tests) */
+void cache_shutdown(void);
+const char *cache_find(const char *hash);                /* path of the cached copy, NULL if not there (or gone) */
+void cache_touch(const char *hash);                      /* a job starts from it: most recently used now */
+void cache_pin(const char *hash);                        /* a running job uses it: never evict */
+void cache_unpin(const char *hash);
+int  cache_part_path(const char *hash, uint32_t job_id, char *out, size_t cap);  /* where a download lands */
+const char *cache_store(const char *part_path, const char *program, const char *hash, uint64_t size);
+size_t cache_hashes(sha1_hex_t *out, size_t max);        /* what is cached, for the scheduler */
+uint64_t cache_bytes(void);
+size_t cache_count(void);
+
+/* fetch.c: jobs whose program has to arrive before they can start. */
+void job_assigned(worker_ctx_t *w, const assign_job_t *a);        /* ASSIGN_JOB, whatever the binary mode */
+void binary_chunk(worker_ctx_t *w, const uint8_t *payload, uint32_t len);  /* BINARY_CHUNK */
+bool pending_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason);       /* true if it was still waiting for its program */
+void pending_clear(worker_ctx_t *w);                              /* drop every waiting job and its half download */
+
 /* run.c: starting jobs and reporting how they ended. */
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);
 void ctx_free(worker_ctx_t *w);
-void job_start(worker_ctx_t *w, const assign_job_t *a);  /* fork + exec, sends JOB_STARTED */
+void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path); /* fork + exec, sends JOB_STARTED;
+                                                                                    program_path: the cached copy to run, or NULL for a PATH command */
+void worker_send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt, uint8_t reason, const char *diagnosis); /* a job that never started */
 size_t jobs_telemetry(const worker_ctx_t *w, job_telemetry_t *out, size_t max); /* latest figures, for the heartbeat */
 void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason); /* the scheduler said so: SIGKILL the job */
 void jobs_tick(worker_ctx_t *w);                         /* kill overdue jobs, forward new output */

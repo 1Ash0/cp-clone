@@ -23,6 +23,8 @@ void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *use
 
 void ctx_free(worker_ctx_t *w)
 {
+    pending_clear(w);
+    free(w->pending);
     free(w->jobs);
     memset(w, 0, sizeof *w);
 }
@@ -72,21 +74,41 @@ static void send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt,
     send_msg(w->fd, MSG_JOB_RESULT, 0, &r, sizeof r);   /* a dead socket shows up in the loop */
 }
 
+/* The name a program is given in the job directory: the last part of its path. */
+static const char *base_name(const char *command)
+{
+    const char *slash = strrchr(command, '/');
+    return slash && slash[1] ? slash + 1 : command;
+}
+
 /* Runs in the forked child only. Never returns. */
 static void child_exec(const job_user_t *user, uint32_t job_id, const char *command,
-                       uint32_t time_sec, uint32_t ram_mb)
+                       uint32_t time_sec, uint32_t ram_mb, const char *program_path)
 {
     setpgid(0, 0);                                      /* own process group: one kill reaches the whole job */
-    isolate_child(user, job_id, time_sec, ram_mb);
+    char exec_path[160] = "";
+    isolate_child(user, job_id, time_sec, ram_mb, program_path, base_name(command), exec_path, sizeof exec_path);
 
     signal(SIGPIPE, SIG_DFL);                           /* we ignore it, the job should not */
+    if (program_path) {
+        char *argv[] = { exec_path, NULL };
+        execv(exec_path, argv);                         /* our own copy of the cached program */
+        dprintf(STDERR_FILENO, "cannot run '%s': %s\n", command, strerror(errno));
+        _exit(127);
+    }
     char *argv[] = { (char *)command, NULL };
     execvp(command, argv);
     dprintf(STDERR_FILENO, "cannot run '%s': %s\n", command, strerror(errno));
     _exit(127);                                         /* same code a shell uses */
 }
 
-void job_start(worker_ctx_t *w, const assign_job_t *a)
+/* A job that could not even be started (its program never arrived, say). */
+void worker_send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt, uint8_t reason, const char *diagnosis)
+{
+    send_result(w, job_id, attempt, JOB_FAILED, reason, 0, 0, diagnosis, NULL);
+}
+
+void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path)
 {
     uint32_t id = ntohl(a->job_id);
     uint32_t secs = ntohl(a->time_sec), ram = ntohl(a->ram_mb);
@@ -94,12 +116,6 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
     memcpy(command, a->command, sizeof command);
     command[sizeof command - 1] = '\0';
 
-    if (a->binary_mode != BIN_PATH_COMMAND) {
-        log_line(w->tag, "Job %u: file transfer is not supported yet", id);
-        send_result(w, id, a->attempt, JOB_FAILED, END_START_FAILED, 0, 0,
-                    "Binary transfer not supported yet", NULL);
-        return;
-    }
     if (reserve_slot(w) < 0) {
         send_result(w, id, a->attempt, JOB_FAILED, END_START_FAILED, 0, 0, "Out of memory", NULL);
         return;
@@ -113,13 +129,18 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
         return;
     }
     if (pid == 0)
-        child_exec(&w->user, id, command, secs, ram);
+        child_exec(&w->user, id, command, secs, ram, program_path);
     setpgid(pid, pid);                                  /* child does it too; whoever is first wins */
 
     w->jobs[w->njobs++] = (running_job_t){
         .job_id = id, .attempt = a->attempt, .pid = pid,
         .deadline = time(NULL) + secs, .time_sec = secs, .ram_mb = ram,
     };
+    if (program_path) {                                 /* it runs from a cached program: keep that program safe */
+        snprintf(w->jobs[w->njobs - 1].cached_hash, HASH_HEX_LEN, "%s", a->hash);
+        cache_touch(a->hash);
+        cache_pin(a->hash);
+    }
     log_line(w->tag, "Job %u started: '%s' (pid %d, limit %us)", id, command, (int)pid, secs);
 
     job_started_t st = { .job_id = a->job_id, .attempt = a->attempt, .pid = htonl((uint32_t)pid) };
@@ -148,6 +169,8 @@ size_t jobs_telemetry(const worker_ctx_t *w, job_telemetry_t *out, size_t max)
    here: it dies, jobs_reap() collects it and reports the reason we recorded. */
 void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason)
 {
+    if (pending_kill(w, job_id, reason))                /* it was still waiting for its program */
+        return;
     for (size_t i = 0; i < w->njobs; i++) {
         running_job_t *j = &w->jobs[i];
         if (j->job_id != job_id)
@@ -199,12 +222,15 @@ void jobs_tick(worker_ctx_t *w)
    done twice, and clear out their directories. */
 int jobs_kill_all(worker_ctx_t *w)
 {
+    pending_clear(w);                                   /* jobs still waiting for their program */
     int killed = (int)w->njobs;
     for (size_t i = 0; i < w->njobs; i++) {
         running_job_t *j = &w->jobs[i];
         kill(-j->pid, SIGKILL);
         waitpid(j->pid, NULL, 0);                       /* reap: no zombies */
         job_dir_remove(j->job_id);
+        if (j->cached_hash[0])
+            cache_unpin(j->cached_hash);
         log_line(w->tag, "Job %u killed (connection to the scheduler lost)", j->job_id);
     }
     w->njobs = 0;
@@ -268,6 +294,8 @@ void jobs_reap(worker_ctx_t *w)
         /* The kernel's own totals are exact, unlike our looks every half second.
            (ru_maxrss is in kilobytes on Linux, bytes on macOS.) If waiting failed there is
            no rusage, and the last look will have to do. */
+        if (rj.cached_hash[0])
+            cache_unpin(rj.cached_hash);                /* the program may be evicted again */
         job_stats_t stats = { rj.ram_peak_bytes, rj.sample.page_faults, rj.sample.cpu_ms };
         if (r > 0) {
 #ifdef __APPLE__

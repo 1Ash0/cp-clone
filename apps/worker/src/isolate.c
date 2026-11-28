@@ -43,7 +43,8 @@ static void limit(int resource, rlim_t soft, rlim_t hard, const char *name)
         die(name);
 }
 
-void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb)
+void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb,
+                   const char *program_src, const char *program_name, char *exec_path, size_t exec_cap)
 {
     char dir[64];
     snprintf(dir, sizeof dir, JOB_DIR_FMT, job_id);
@@ -66,6 +67,28 @@ void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint
     if (u->drop && fchown(out, u->uid, u->gid) < 0) _exit(SETUP_FAILED_EXIT);
     if (dup2(out, STDOUT_FILENO) < 0 || dup2(out, STDERR_FILENO) < 0) _exit(SETUP_FAILED_EXIT);
     close(out);
+
+    /* 2b. A program that arrived as a file runs from its own copy in the job directory, so
+          the job can never touch the cached original. Copied while we may still read the cache. */
+    if (program_src) {
+        snprintf(exec_path, exec_cap, "./%s", program_name);
+        int in = open(program_src, O_RDONLY);
+        int outf = in < 0 ? -1 : open(exec_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0755);
+        if (in < 0 || outf < 0) die("copy the program");
+        char buf[64 * 1024];
+        ssize_t n;
+        while ((n = read(in, buf, sizeof buf)) > 0)
+            for (ssize_t done = 0; done < n; ) {
+                ssize_t w = write(outf, buf + done, (size_t)(n - done));
+                if (w < 0) die("copy the program");
+                done += w;
+            }
+        if (n < 0) die("copy the program");
+        if (u->drop && fchown(outf, u->uid, u->gid) < 0) die("chown the program");
+        fchmod(outf, 0755);
+        close(in);
+        close(outf);
+    }
 
     /* 3. Drop root: groups first, then gid, then uid (after setuid we can no
           longer change the other two). Every call is checked, and we make
