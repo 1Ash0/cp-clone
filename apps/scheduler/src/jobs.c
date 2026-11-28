@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "checkpoints.h"
 #include "cron.h"
 #include "deps.h"
 #include "log.h"
@@ -256,6 +257,12 @@ int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         r.page_faults = pack64(j->page_faults);
         r.cpu_time_ms = pack64(j->cpu_time_ms);
         r.finished = job_state_is_final(j->state);
+        if (j->ckpt)
+        {
+            r.ckpt_number = htonl(j->ckpt_number);
+            r.ckpt_size = htonl(j->ckpt_size);
+            r.ckpt_age_sec = htonl(checkpoint_age(j, time(NULL)));
+        }
         snprintf(r.reason, sizeof r.reason, "%s", j->reason);
         if (j->state == JOB_WAITING)
         {

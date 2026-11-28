@@ -93,6 +93,9 @@ void job_free(job_t *j)
     j->deps = NULL;
     j->n_deps = 0;
     ring_free(&j->log);
+    free(j->ckpt);
+    j->ckpt = NULL;
+    j->ckpt_size = 0;
 }
 
 int job_set_state(job_t *j, job_state_t to, time_t now)

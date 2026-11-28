@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "cancel.h"
+#include "checkpoints.h"
 #include "cron.h"
 #include "discover.h"
 #include "health.h"
@@ -324,6 +325,7 @@ static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_LOGS_STOP] = handle_logs_stop,
     [MSG_JOB_STARTED] = handle_job_started,
     [MSG_CACHE_REPORT] = handle_cache_report,
+    [MSG_CHECKPOINT_DATA] = handle_checkpoint_data,
     [MSG_NEED_BINARY] = handle_need_binary,
     [MSG_JOB_OUTPUT] = handle_job_output,
     [MSG_JOB_RESULT] = handle_job_result,

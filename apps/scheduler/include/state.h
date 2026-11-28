@@ -113,6 +113,11 @@ typedef struct job
 
     ringbuf_t log; /* the newest LOG_BUFFER_BYTES of its output, for `logs` */
 
+    /* the latest checkpoint the job saved (a few KB at most), for when it starts again */
+    uint8_t *ckpt;
+    uint32_t ckpt_size, ckpt_number;
+    time_t ckpt_at;
+
     uint32_t *deps; /* expanded dependency ids (heap), NULL if none */
     uint32_t n_deps;
 } job_t;
