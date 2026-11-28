@@ -12,6 +12,8 @@ int main(int argc, char **argv)
 
     log_line(SCHED_LOG_TAG, "Started on port %u. Algorithm: %s",
              s.port, s.algo == ALGO_FIFO ? "FIFO" : "PRIORITY");
+    if (s.discovery_fd >= 0)
+        log_line(SCHED_LOG_TAG, "Discovery responder listening on UDP port %u.", s.discovery_port);
     log_line(SCHED_LOG_TAG, "Listening for incoming connections...");
 
     sched_run(&s);

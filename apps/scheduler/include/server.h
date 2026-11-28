@@ -25,6 +25,7 @@ typedef struct sched
     uint16_t discovery_port; /* stored, unused for now */
 
     int listen_fd;
+    int discovery_fd; /* UDP responder, -1 if it could not be opened */
 
     conn_t **conns;
     size_t nconns, cconns;

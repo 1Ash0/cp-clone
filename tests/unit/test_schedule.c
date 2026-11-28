@@ -194,6 +194,7 @@ static void setup(sched_algo_t algo)
 {
     memset(&s, 0, sizeof s);
     s.listen_fd = -1;
+    s.discovery_fd = -1; /* 0 would be stdin, and sched_shutdown closes it */
     s.algo = algo;
     s.next_worker_id = WORKER_ID_FIRST;
     s.next_job_id = JOB_ID_FIRST;

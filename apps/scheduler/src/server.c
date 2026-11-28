@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "discover.h"
 #include "jobs.h"
 #include "log.h"
 #include "net.h"
@@ -36,6 +37,7 @@ int sched_parse_args(sched_t *s, int argc, char **argv)
 {
     memset(s, 0, sizeof *s);
     s->listen_fd = -1;
+    s->discovery_fd = -1;
     s->discovery_port = DEFAULT_DISCOVERY_PORT;
     s->next_worker_id = WORKER_ID_FIRST;
     s->next_job_id = JOB_ID_FIRST;
@@ -86,6 +88,14 @@ int sched_init(sched_t *s)
         log_line(SCHED_LOG_TAG, "Cannot make listen socket non-blocking: %s", strerror(errno));
         return -1;
     }
+
+    /* Discovery is a convenience: without it workers can still use the
+     * fallback address, so a failure here is reported but not fatal. */
+    s->discovery_fd = discovery_listen(s->discovery_port);
+    if (s->discovery_fd < 0)
+        log_line(SCHED_LOG_TAG, "WARNING: cannot open discovery port %u (%s). "
+                                "Workers and clients must use the fallback address.",
+                 s->discovery_port, strerror(errno));
     return 0;
 }
 
@@ -435,6 +445,9 @@ static void sched_tick(sched_t *s, time_t now)
     sched_pass(s, now);
 }
 
+/* poll() slots before the connections: 0 = TCP listen socket, 1 = UDP discovery. */
+#define FIXED_SLOTS 2
+
 void sched_run(sched_t *s)
 {
     struct pollfd *pfds = NULL;
@@ -444,7 +457,7 @@ void sched_run(sched_t *s)
 
     while (!s->stop)
     {
-        size_t need = s->nconns + 1;
+        size_t need = s->nconns + FIXED_SLOTS;
         if (need > pcap)
         {
             size_t ncap = pcap ? pcap * 2 : 32;
@@ -463,11 +476,14 @@ void sched_run(sched_t *s)
         pfds[0].fd = s->listen_fd;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
+        pfds[1].fd = s->discovery_fd; /* -1 (no discovery) is ignored by poll() */
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
         for (size_t i = 0; i < s->nconns; i++)
         {
-            pfds[i + 1].fd = s->conns[i]->fd;
-            pfds[i + 1].events = POLLIN | (conn_wants_write(s->conns[i]) ? POLLOUT : 0);
-            pfds[i + 1].revents = 0;
+            pfds[i + FIXED_SLOTS].fd = s->conns[i]->fd;
+            pfds[i + FIXED_SLOTS].events = POLLIN | (conn_wants_write(s->conns[i]) ? POLLOUT : 0);
+            pfds[i + FIXED_SLOTS].revents = 0;
         }
 
         int n = poll(pfds, (nfds_t)need, SCHED_TICK_SEC * 1000);
@@ -487,7 +503,7 @@ void sched_run(sched_t *s)
             for (size_t i = 0; i < s->nconns; i++)
             {
                 conn_t *c = s->conns[i];
-                short re = pfds[i + 1].revents;
+                short re = pfds[i + FIXED_SLOTS].revents;
                 if (c->dead || !re)
                     continue;
                 if (re & (POLLERR | POLLNVAL))
@@ -502,6 +518,8 @@ void sched_run(sched_t *s)
             }
             if (pfds[0].revents & POLLIN)
                 accept_all(s);
+            if (pfds[1].revents & POLLIN)
+                discovery_serve(s->discovery_fd, s->port, SCHED_LOG_TAG);
         }
 
         sweep_dead(s, now);
@@ -541,4 +559,7 @@ void sched_shutdown(sched_t *s)
     if (s->listen_fd >= 0)
         close(s->listen_fd);
     s->listen_fd = -1;
+    if (s->discovery_fd >= 0)
+        close(s->discovery_fd);
+    s->discovery_fd = -1;
 }
