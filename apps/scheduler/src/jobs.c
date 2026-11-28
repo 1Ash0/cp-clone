@@ -288,7 +288,10 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     bool ok = m.outcome == JOB_COMPLETED;
     job_set_state(j, ok ? JOB_COMPLETED : JOB_FAILED, now);
     if (!ok)
+    {
         snprintf(j->reason, sizeof j->reason, "%s", m.diagnosis);
+        log_line("ERROR", "Job %u Failed. Diagnosis: %s.", j->id, j->reason);
+    }
     if (ok)
         sched_event(s, j, EV_JOB_COMPLETED, "[Event] Job %u COMPLETED successfully.", j->id);
     else

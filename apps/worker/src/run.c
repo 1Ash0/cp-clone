@@ -1,4 +1,5 @@
 #include "worker.h"
+#include "diagnose.h"
 #include "log.h"
 #include <errno.h>
 #include <signal.h>
@@ -203,25 +204,25 @@ void jobs_reap(worker_ctx_t *w)
         } else if (rj.over_memory) {
             reason = END_MEMORY;
             snprintf(diag, sizeof diag, "Memory limit exceeded (%uMB limit)", rj.ram_mb);
-        } else if (WIFEXITED(status)) {
-            code = WEXITSTATUS(status);
-            outcome = code == 0 ? JOB_COMPLETED : JOB_FAILED;
-            if (code == SETUP_FAILED_EXIT) {
-                reason = END_START_FAILED;
-                snprintf(diag, sizeof diag, "Job setup failed (see output)");
-            } else {
-                snprintf(diag, sizeof diag, "Exited with code %d", code);
-            }
+        } else if (WIFEXITED(status) && WEXITSTATUS(status) == SETUP_FAILED_EXIT) {
+            code = SETUP_FAILED_EXIT;
+            reason = END_START_FAILED;
+            snprintf(diag, sizeof diag, "Job setup failed (see output)");
+        } else if (WIFSIGNALED(status) && WTERMSIG(status) == SIGXCPU) {
+            /* RLIMIT_CPU fired, and it equals -time, so this is the same timeout
+               as the wall-clock one, just noticed by the kernel first. */
+            sig = SIGXCPU;
+            reason = END_TIMEOUT;
+            snprintf(diag, sizeof diag, "Wall-clock timeout exceeded (%us limit)", rj.time_sec);
         } else {
-            sig = WTERMSIG(status);
-            if (sig == SIGXCPU) {
-                /* RLIMIT_CPU fired, and it equals -time, so this is the same timeout
-                   as the wall-clock one, just noticed by the kernel first. */
-                reason = END_TIMEOUT;
-                snprintf(diag, sizeof diag, "Wall-clock timeout exceeded (%us limit)", rj.time_sec);
-            } else {
-                snprintf(diag, sizeof diag, "Killed by signal %d (%s)", sig, strsignal(sig));
+            /* The job ended by itself: say how (exit code or signal). */
+            if (WIFEXITED(status)) {
+                code = WEXITSTATUS(status);
+                outcome = code == 0 ? JOB_COMPLETED : JOB_FAILED;
+            } else if (WIFSIGNALED(status)) {
+                sig = WTERMSIG(status);
             }
+            diagnose_status(status, diag, sizeof diag);
         }
         log_line(w->tag, "Job %u finished: %s", rj.job_id, diag);
 
