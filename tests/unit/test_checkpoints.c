@@ -76,9 +76,45 @@ static void test_protocol_errors(void)
     puts("ok  clients and malformed frames are refused");
 }
 
+/* A job that comes back to the queue is assigned again: the new worker gets ASSIGN_JOB
+ * (has_checkpoint set) and then the saved checkpoint, nothing in between. */
+static void test_pushed_when_the_job_starts_again(void)
+{
+    worker_t *w;
+    job_t *j = running_job(&w);
+    CHECK(send_ckpt(w->conn, j->id, 4, "42", 10) == 0);
+    msg_hdr_t hdr;
+    assign_job_t first;
+    CHECK(recv_msg(peer, &hdr, &first, sizeof first) == 0 && hdr.type == MSG_ASSIGN_JOB);
+    CHECK(first.has_checkpoint == 0); /* nothing was saved yet on the first run */
+
+    /* the worker dies; the job is retried on another one */
+    worker_t *w2 = add_worker(2, 512);
+    int peer2 = peer;
+    CHECK(job_set_state(j, JOB_QUEUED, 20) == 0);
+    w->cores_free = 2;
+    w->ram_free_mb = 512;
+    w->running_jobs = 0;
+    w->state = WORKER_DEAD;
+    sched_pass(&s, 21);
+    CHECK(j->state == JOB_RUNNING && j->worker_id == w2->id);
+
+    assign_job_t again;
+    CHECK(recv_msg(peer2, &hdr, &again, sizeof again) == 0 && hdr.type == MSG_ASSIGN_JOB);
+    CHECK(again.has_checkpoint == 1);
+    uint8_t buf[sizeof(checkpoint_hdr_t) + 8];
+    CHECK(recv_msg(peer2, &hdr, buf, sizeof buf) == 0 && hdr.type == MSG_CHECKPOINT_PUSH);
+    CHECK(hdr.length == sizeof(checkpoint_hdr_t) + 2);
+    checkpoint_hdr_t ch;
+    memcpy(&ch, buf, sizeof ch);
+    CHECK(ntohl(ch.job_id) == j->id && ntohl(ch.number) == 4 && memcmp(buf + sizeof ch, "42", 2) == 0);
+    puts("ok  a job that starts again is sent its saved checkpoint right after ASSIGN_JOB");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_keeps_latest, test_stale_and_foreign_ignored, test_protocol_errors};
+    void (*tests[])(void) = {test_keeps_latest, test_stale_and_foreign_ignored, test_protocol_errors,
+                             test_pushed_when_the_job_starts_again};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)
     {
         setup(ALGO_FIFO);

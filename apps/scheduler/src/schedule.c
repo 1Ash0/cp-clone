@@ -208,7 +208,17 @@ static void assign(sched_t *s, job_t *j, worker_t *w, const choice_t *choice, ti
     else
         a.binary_mode = BIN_PATH_COMMAND;
 
+    /* A job that saved a checkpoint in an earlier run resumes from it: the checkpoint goes to
+     * the worker right behind ASSIGN_JOB, before any program bytes. */
+    a.has_checkpoint = j->ckpt != NULL;
     conn_send(w->conn, MSG_ASSIGN_JOB, 0, &a, sizeof a);
+    if (j->ckpt)
+    {
+        checkpoint_hdr_t ch = {.job_id = htonl(j->id), .number = htonl(j->ckpt_number)};
+        conn_send2(w->conn, MSG_CHECKPOINT_PUSH, 0, &ch, sizeof ch, j->ckpt, j->ckpt_size);
+        log_line(SCHED_LOG_TAG, "Job %u: sending checkpoint #%u (%u bytes) to Worker %u",
+                 j->id, j->ckpt_number, j->ckpt_size, w->id);
+    }
     if (program_fd >= 0)
         transfer_begin(s, w, j, program_fd); /* the chunks follow, as the connection allows */
 }
