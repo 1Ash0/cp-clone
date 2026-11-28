@@ -30,12 +30,10 @@ static int same_stamp(const ckpt_stamp_t *a, const ckpt_stamp_t *b)
 
 void job_checkpoint_poll(worker_ctx_t *w, running_job_t *j)
 {
-    char path[128];
-    snprintf(path, sizeof path, JOB_DIR_FMT "/" JOB_CKPT_SUBDIR "/" JOB_CKPT_FILE, j->job_id);
-
     /* The job controls this file, and we may be root: never follow a symlink the job put
-       there (to /etc/shadow, say), and only read a regular file. */
-    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+       there (to /etc/shadow, say), not in the file name nor in any folder on the way, and
+       only read a regular file. */
+    int fd = job_open_file(j->job_id, JOB_CKPT_SUBDIR, JOB_CKPT_FILE);
     if (fd < 0)
         return;                                     /* it has not saved anything (yet) */
     struct stat st;

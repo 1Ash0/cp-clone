@@ -113,6 +113,7 @@ void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint
 
 /* output.c: what the job wrote, and its leftovers. */
 void job_output_flush(worker_ctx_t *w, running_job_t *j, int max_chunks); /* new output.log bytes -> JOB_OUTPUT */
+int  job_open_file(uint32_t job_id, const char *subdir, const char *name); /* read-only, never through a symlink; -1 if missing */
 void job_dir_remove(uint32_t job_id);                                      /* rm -rf the job's directory */
 
 /* cache.c: the folder of programs received from the scheduler, named <program>.<sha1>.
