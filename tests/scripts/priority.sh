@@ -17,18 +17,18 @@ mkdir -p "$BIN" && chmod 755 "$BIN" && cp tests/bin/spin "$BIN/" && chmod 755 "$
 
 # run <FIFO|PRIORITY> <port>: prints the ids of the jobs in the order they started
 run() {
-    ./scheduler "$2" "$1" >"$OUT/scheduler.log" 2>&1 &
+    ./scheduler "$2" "$1" -discovery-port "$(($2 + 1000))" >"$OUT/scheduler.log" 2>&1 &
     local sched=$!
     sleep 0.3
-    ./worker 127.0.0.1 "$2" -cores 1 -ram 512 >"$OUT/worker.log" 2>&1 &
+    ./worker 127.0.0.1 "$2" -cores 1 -ram 512 -discovery-port "$(($2 + 1000))" >"$OUT/worker.log" 2>&1 &
     local worker=$!
     sleep 0.5
 
-    ( echo "submit $BIN/spin -cores 1 -ram 100 -time 2"   # holds the only core for 2 s
+    ( echo "submit $BIN/spin -cores 1 -ram 100 -time 2 -prio 2"   # holds the only core for 2 s
       echo "submit ls -cores 1 -ram 100 -time 5 -prio 3"
       echo "submit ls -cores 1 -ram 100 -time 5 -prio 1"
       sleep 5
-      echo "exit" ) | ./client 127.0.0.1 "$2" -user q 2>&1 \
+      echo "exit" ) | ./client 127.0.0.1 "$2" -user q -discovery-port "$(($2 + 1000))" 2>&1 \
         | grep -o 'Job [0-9]* RUNNING' | awk '{printf "%s ", $2}'
 
     kill "$sched" "$worker" 2>/dev/null

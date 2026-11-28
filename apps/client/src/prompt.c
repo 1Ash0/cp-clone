@@ -25,17 +25,22 @@ static void print_nodes(const uint8_t *p, uint32_t len)
     uint32_t count = ntohl(head.count);
     if (len != sizeof head + (size_t)count * sizeof(node_info_t)) { puts("bad NODES reply"); return; }
 
-    if (count == 0) { puts("No workers connected."); return; }
-    printf("%-6s %-10s %-11s %-15s %-9s %s\n", "ID", "STATE", "CORES", "RAM(MB)", "GPU", "JOBS");
+    puts("--- Cluster Status ---");
+    printf("%-6s %-10s %-19s %-19s %-17s %s\n", "ID", "Status",
+           "Cores (Free/Total)", "RAM (Free/Total)", "GPU (Free/Total)", "Jobs");
+    if (count == 0) puts("(no workers connected)");
     for (uint32_t i = 0; i < count; i++) {
         node_info_t n;
         memcpy(&n, p + sizeof head + i * sizeof n, sizeof n);
-        printf("%-6u %-10s %u/%-9u %u/%-13u %u/%-7u %u\n",
-               ntohl(n.id), worker_state_str(n.state),
-               ntohl(n.cores_free), ntohl(n.cores_total),
-               ntohl(n.ram_free_mb), ntohl(n.ram_total_mb),
-               ntohl(n.gpu_free), ntohl(n.gpu_total), ntohl(n.running_jobs));
+
+        char cores[32], ram[32], gpu[32];
+        snprintf(cores, sizeof cores, "%u / %u", ntohl(n.cores_free), ntohl(n.cores_total));
+        snprintf(ram,   sizeof ram,   "%u / %u", ntohl(n.ram_free_mb), ntohl(n.ram_total_mb));
+        snprintf(gpu,   sizeof gpu,   "%u / %u", ntohl(n.gpu_free), ntohl(n.gpu_total));
+        printf("%-6u %-10s %-19s %-19s %-17s %u\n", ntohl(n.id), worker_state_str(n.state),
+               cores, ram, gpu, ntohl(n.running_jobs));
     }
+    puts("----------------------");
 }
 
 static void print_submit_resp(const uint8_t *p, uint32_t len)

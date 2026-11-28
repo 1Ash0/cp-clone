@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SUBMIT_USAGE "usage: submit <binary> -cores N -ram MB -time SEC [-prio 1-3] [-gpu N]"
+#define SUBMIT_USAGE "usage: submit <binary> -cores N -ram MB -time SEC -prio 1-3 [-gpu N]"
 
 static int parse_num(const char *s, uint32_t *out)
 {
@@ -27,7 +27,7 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
     if (argc < 2 || argv[1][0] == '-') { snprintf(err, cap, SUBMIT_USAGE); return -1; }
     if (strlen(argv[1]) >= sizeof out->binary) { fail(err, cap, "binary", "(too long)"); return -1; }
 
-    uint32_t cores = 0, ram = 0, secs = 0, gpu = 0, prio = 2;   /* prio 2 = middle */
+    uint32_t cores = 0, ram = 0, secs = 0, gpu = 0, prio = 0;   /* 0 = not given */
     for (int i = 2; i < argc; i += 2) {
         uint32_t *dst = NULL;
         if      (!strcmp(argv[i], "-cores")) dst = &cores;
@@ -43,7 +43,7 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
         }
     }
     if (!cores || !ram || !secs) { snprintf(err, cap, "-cores, -ram and -time are required, all above 0"); return -1; }
-    if (prio < 1 || prio > 3)    { snprintf(err, cap, "-prio must be 1, 2 or 3"); return -1; }
+    if (prio < 1 || prio > 3)    { snprintf(err, cap, "-prio is required: 1 (highest), 2 or 3 (lowest)"); return -1; }
 
     memset(out, 0, sizeof *out);
     snprintf(out->binary, sizeof out->binary, "%s", argv[1]);

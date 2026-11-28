@@ -35,7 +35,7 @@ int client_ask_username(char *out, size_t cap);
    name is left in `user`. 0 ok, -1 failed (already reported). */
 int client_log_in(int fd, const char *preset, char *user, size_t cap);
 
-/* submit.c: turn  submit <binary> -cores N -ram MB -time SEC [-prio 1-3] [-gpu N]
+/* submit.c: turn  submit <binary> -cores N -ram MB -time SEC -prio 1-3 [-gpu N]
    (argv[0] is "submit") into a wire struct. 0 ok, -1 with a message in `err` */
 int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap);
 

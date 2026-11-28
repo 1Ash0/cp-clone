@@ -11,6 +11,7 @@ set -u
 cd "$(dirname "$0")/../.."
 
 PORT=${PORT:-18091}
+DPORT=$((PORT + 1000))
 OUT=$(mktemp -d)
 BIN=/tmp/osn_testbin                       # "nobody" must be able to reach the programs
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
@@ -23,19 +24,19 @@ if [ "$(id -u)" = 0 ]; then ROOT=1
 elif sudo -n true 2>/dev/null; then ROOT=1; SUDO="sudo -n"
 else ROOT=0; echo "note: not root, privilege checks will be skipped"; fi
 
-./scheduler "$PORT" FIFO >"$OUT/scheduler.log" 2>&1 &
+./scheduler "$PORT" FIFO -discovery-port "$DPORT" >"$OUT/scheduler.log" 2>&1 &
 sleep 0.3
-$SUDO ./worker 127.0.0.1 "$PORT" -cores 8 -ram 4096 >"$OUT/worker.log" 2>&1 &
+$SUDO ./worker 127.0.0.1 "$PORT" -cores 8 -ram 4096 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 &
 sleep 0.5
 
-J="-cores 1 -ram 512 -time 2"
+J="-cores 1 -ram 512 -time 2 -prio 2"
 ( echo "submit $BIN/spin $J"      # job 1
   echo "submit $BIN/crash $J"     # job 2
   echo "submit $BIN/hog $J"       # job 3
   echo "submit $BIN/writer $J"    # job 4
   echo "submit $BIN/forker $J"    # job 5
   sleep 9
-  echo "exit" ) | ./client 127.0.0.1 "$PORT" -user iso >"$OUT/client.log" 2>&1
+  echo "exit" ) | ./client 127.0.0.1 "$PORT" -user iso -discovery-port "$DPORT" >"$OUT/client.log" 2>&1
 
 fail=0
 check() {   # check <description> <pattern>
