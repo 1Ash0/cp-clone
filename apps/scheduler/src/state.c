@@ -1,5 +1,6 @@
 #include "state.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -107,4 +108,62 @@ int job_set_state(job_t *j, job_state_t to, time_t now)
     j->state = to;
     j->state_since = now;
     return 0;
+}
+
+/* ---------- a worker's cache, as the scheduler knows it ---------- */
+
+bool worker_has_hash(const worker_t *w, const char *hash)
+{
+    for (size_t i = 0; i < w->nhashes; i++)
+        if (strcmp(w->hashes[i], hash) == 0)
+            return true;
+    return false;
+}
+
+int worker_add_hash(worker_t *w, const char *hash)
+{
+    if (worker_has_hash(w, hash))
+        return 0;
+    if (w->nhashes == w->chashes)
+    {
+        size_t ncap = w->chashes ? w->chashes * 2 : 8;
+        char(*nh)[HASH_HEX_LEN] = realloc(w->hashes, ncap * sizeof *nh);
+        if (!nh)
+            return -1;
+        w->hashes = nh;
+        w->chashes = ncap;
+    }
+    snprintf(w->hashes[w->nhashes++], HASH_HEX_LEN, "%s", hash);
+    return 0;
+}
+
+void worker_drop_hash(worker_t *w, const char *hash)
+{
+    for (size_t i = 0; i < w->nhashes; i++)
+        if (strcmp(w->hashes[i], hash) == 0)
+        {
+            memcpy(w->hashes[i], w->hashes[--w->nhashes], HASH_HEX_LEN);
+            return;
+        }
+}
+
+int worker_set_hashes(worker_t *w, const sha1_hex_t *list, size_t n)
+{
+    w->nhashes = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        char hash[HASH_HEX_LEN];
+        memcpy(hash, list[i].hex, sizeof hash);
+        hash[HASH_HEX_LEN - 1] = '\0'; /* a wire string: never trust the terminator */
+        if (worker_add_hash(w, hash) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+void worker_free(worker_t *w)
+{
+    free(w->hashes);
+    w->hashes = NULL;
+    w->nhashes = w->chashes = 0;
 }

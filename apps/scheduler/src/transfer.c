@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "jobs.h"
 #include "log.h"
 
 #define CHUNKS_PER_VISIT 16 /* per transfer and per pass of the event loop: others get a turn */
@@ -85,6 +86,11 @@ void transfers_pump(sched_t *s)
         }
         log_line(SCHED_LOG_TAG, "Job %u: sent %s (%llu bytes, sha1 %.4s...) -> Worker %u", t->job_id, t->program,
                  (unsigned long long)t->offset, t->hash, t->worker_id);
+        /* Everything is queued ahead of whatever is sent next on this connection, so from now
+         * on the worker can be told "you already have it". */
+        worker_t *w = sched_find_worker(s, t->worker_id);
+        if (w)
+            worker_add_hash(w, t->hash);
         forget(s, i); /* the entry moved into slot i: look at it next */
     }
 }

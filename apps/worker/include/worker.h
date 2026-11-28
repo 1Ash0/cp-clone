@@ -12,6 +12,7 @@
 
 #define REGISTER_REQ_ID        1u
 #define REGISTER_TIMEOUT_SEC   5
+#define MAX_REPORTED_HASHES    4000   /* programs named in REGISTER / CACHE_REPORT: fits a frame with room to spare */
 
 typedef struct {
     const char *ip;            /* fallback, valid iff have_fallback */

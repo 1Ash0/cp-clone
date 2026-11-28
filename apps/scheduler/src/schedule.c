@@ -175,8 +175,17 @@ static void assign(sched_t *s, job_t *j, worker_t *w, const choice_t *choice, ti
     snprintf(a.owner, sizeof a.owner, "%s", j->owner);
     /* A program the scheduler could read goes to the worker as a file; anything else (a bare
      * command, a path we cannot read now) is run by name. */
-    int program_fd = j->has_file ? transfer_open(j) : -1;
-    if (program_fd >= 0)
+    int program_fd = -1;
+    if (j->has_file && worker_has_hash(w, j->hash))
+    {
+        /* Already in that worker's cache: only the hash needs to travel. */
+        a.binary_mode = BIN_CACHED;
+        a.file_size = pack64(j->file_size);
+        memcpy(a.hash, j->hash, sizeof a.hash);
+        log_line(SCHED_LOG_TAG, "Job %u: %s already cached (sha1 %.4s...) on Worker %u, not sending",
+                 j->id, j->command, j->hash, w->id);
+    }
+    else if (j->has_file && (program_fd = transfer_open(j)) >= 0)
     {
         a.binary_mode = BIN_FILE_FOLLOWS;
         a.file_size = pack64(j->file_size);

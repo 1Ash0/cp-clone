@@ -16,6 +16,7 @@
 #include "jobs.h"
 #include "log.h"
 #include "logs.h"
+#include "programs.h"
 #include "transfer.h"
 #include "net.h"
 
@@ -198,11 +199,16 @@ static int handle_register(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     }
     snprintf(w->addr, sizeof w->addr, "%s", c->peer_str);
     w->conn = c;
+    size_t n_hashes = ntohs(rq.n_hashes); /* the programs it found in its cache folder */
+    if (n_hashes)
+        worker_set_hashes(w, (const sha1_hex_t *)(payload + sizeof rq), n_hashes);
     c->role = ROLE_WORKER;
     c->worker_id = w->id;
 
     log_line(SCHED_LOG_TAG, "Worker %u connected. Cores: %u, RAM: %uMB, GPU: %u",
              w->id, w->cores_total, w->ram_total_mb, w->gpu_total);
+    if (w->nhashes)
+        log_line(SCHED_LOG_TAG, "Worker %u already has %zu program(s) in its cache", w->id, w->nhashes);
 
     resp.err = ERR_OK;
     resp.worker_id = htonl(w->id);
@@ -317,6 +323,8 @@ static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_LOGS_REQ] = handle_logs_req,
     [MSG_LOGS_STOP] = handle_logs_stop,
     [MSG_JOB_STARTED] = handle_job_started,
+    [MSG_CACHE_REPORT] = handle_cache_report,
+    [MSG_NEED_BINARY] = handle_need_binary,
     [MSG_JOB_OUTPUT] = handle_job_output,
     [MSG_JOB_RESULT] = handle_job_result,
 };
@@ -560,7 +568,10 @@ void sched_shutdown(sched_t *s)
     s->nconns = s->cconns = 0;
 
     for (size_t i = 0; i < s->nworkers; i++)
+    {
+        worker_free(s->workers[i]);
         free(s->workers[i]);
+    }
     free(s->workers);
     s->workers = NULL;
     s->nworkers = s->cworkers = 0;

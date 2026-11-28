@@ -24,9 +24,13 @@ int worker_register(int fd, const worker_caps_t *caps, uint32_t *worker_id)
     req.cores    = htonl(caps->cores);
     req.ram_mb   = htonl(caps->ram_mb);
     req.gpu      = htonl(caps->gpus);
-    req.n_hashes = htons(0);                 /* uint16_t: htons, not htonl */
 
-    if (send_msg(fd, MSG_REGISTER, REGISTER_REQ_ID, &req, sizeof req) < 0)
+    /* The programs already in this worker's cache folder (a restarted worker still has them). */
+    sha1_hex_t cached[MAX_REPORTED_HASHES];
+    size_t n = cache_hashes(cached, MAX_REPORTED_HASHES);
+    req.n_hashes = htons((uint16_t)n);       /* uint16_t: htons, not htonl */
+
+    if (send_msg2(fd, MSG_REGISTER, REGISTER_REQ_ID, &req, sizeof req, cached, (uint32_t)(n * sizeof cached[0])) < 0)
         return -1;
 
     if (wait_readable(fd, REGISTER_TIMEOUT_SEC) < 0)

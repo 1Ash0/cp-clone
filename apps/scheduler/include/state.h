@@ -48,6 +48,10 @@ typedef struct worker
     uint8_t cpu_load_pct;
     uint16_t running_jobs;
 
+    /* programs this worker has in its cache (SHA-1 hex), as far as the scheduler knows */
+    char (*hashes)[HASH_HEX_LEN];
+    size_t nhashes, chashes;
+
     struct conn *conn; /* NULL once the socket is gone */
     char addr[32];     /* "ip:port" of the TCP peer, for logs */
 } worker_t;
@@ -119,6 +123,13 @@ bool job_state_is_final(job_state_t s);
 /* Pure table lookups. Same-state "transitions" are invalid. */
 bool worker_transition_valid(worker_state_t from, worker_state_t to);
 bool job_transition_valid(job_state_t from, job_state_t to);
+
+/* The worker's cache, as far as the scheduler knows. */
+bool worker_has_hash(const worker_t *w, const char *hash);
+int  worker_add_hash(worker_t *w, const char *hash);               /* 0, or -1 if out of memory */
+void worker_drop_hash(worker_t *w, const char *hash);
+int  worker_set_hashes(worker_t *w, const sha1_hex_t *list, size_t n); /* replace the whole set */
+void worker_free(worker_t *w);                                      /* its hash list (not the struct) */
 
 void worker_init(worker_t *w, uint32_t id, uint32_t cores, uint32_t ram_mb,
                  uint32_t gpu, time_t now);
