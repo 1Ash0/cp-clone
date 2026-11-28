@@ -46,6 +46,7 @@ submit <program> -cores N -ram MB -time SEC -prio 1-3 [-gpu N]
                  [-depends-on 1,2,g3] [-group N] [-every SEC] [-preemptible]
 status <id>           state, worker, memory / page faults / CPU time, failure reason
 cancel <id>           queued, waiting or running jobs; only the owner
+migrate <id>          move a RUNNING job to another worker; it resumes from its last checkpoint
 logs <id> [-f]        what the job printed; -f follows live (Ctrl+C returns to the prompt)
 nodes                 the workers and their free cores, RAM, GPUs
 crons / cancel-cron <id>   recurring jobs (`submit ... -every SEC`)
@@ -54,6 +55,21 @@ crons / cancel-cron <id>   recurring jobs (`submit ... -every SEC`)
 `<program>` is either a bare command found in PATH (`ls`) or a path to a file. A file is sent
 to the worker once, named by its SHA-1, and cached there; later jobs for the same program
 send only the hash.
+
+### Checkpoints and migration
+
+A job can save its progress: the worker gives it a folder (`$OSN_CHECKPOINT_DIR`) and the job
+writes its state to `$OSN_CHECKPOINT_DIR/state`, by writing a temporary file and renaming it
+over `state` (so a half-written file is never seen). The worker checks the file about twice a
+second and sends every new version (at most 64 KB) to the scheduler, which keeps the latest
+one per job; `status` shows its number, size and age.
+
+Whenever the job starts again (after `migrate`, a preemption, or its worker dying) the
+scheduler sends that checkpoint to the new worker before the job starts, and the job finds it
+in the same place. With `migrate` the worker first sends SIGTERM, so the job can save one last
+time, and SIGKILL if it is still running 2 seconds later. The job returns to the queue without
+losing an attempt and avoids the worker it left, unless no other worker can take it.
+`tests/src/counter.c` is a small job that counts and resumes this way.
 
 ### Worker
 
