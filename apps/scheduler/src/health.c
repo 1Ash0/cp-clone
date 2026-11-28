@@ -93,6 +93,38 @@ void sched_check_workers(sched_t *s, time_t now)
     }
 }
 
+/* The jobs a dead worker was running: RUNNING -> LOST, then either another
+ * attempt (back to QUEUED, however full the queue is: a rescued job is never
+ * dropped) or, once MAX_ATTEMPTS are used up, FAILED_PERMANENT. */
+static void rescue_jobs(sched_t *s, const worker_t *w, time_t now)
+{
+    for (size_t i = 0; i < s->njobs; i++)
+    {
+        job_t *j = s->jobs[i];
+        if (!runs_on(j, w))
+            continue;
+
+        uint8_t attempt = j->attempt;
+        job_set_state(j, JOB_LOST, now);
+
+        if (attempt < MAX_ATTEMPTS)
+        {
+            job_set_state(j, JOB_QUEUED, now);
+            sched_event(s, j, EV_JOB_REQUEUED, "[Event] Job %u (attempt %u) moved back to QUEUED.",
+                        j->id, attempt);
+            j->worker_id = 0; /* not placed anywhere any more */
+        }
+        else
+        {
+            job_set_state(j, JOB_FAILED_PERMANENT, now);
+            snprintf(j->reason, sizeof j->reason, "The worker died on each of %u attempts", attempt);
+            sched_event(s, j, EV_JOB_FAILED_PERMANENT,
+                        "[Event] Job %u FAILED_PERMANENT after %u attempts. Reason: %s.",
+                        j->id, attempt, j->reason);
+        }
+    }
+}
+
 void sched_worker_lost(sched_t *s, worker_t *w, const char *why, time_t now)
 {
     if (w->state == WORKER_DEAD)
@@ -114,4 +146,6 @@ void sched_worker_lost(sched_t *s, worker_t *w, const char *why, time_t now)
         w->conn->dead = true; /* swept at the end of this loop pass */
         w->conn = NULL;
     }
+
+    rescue_jobs(s, w, now);
 }

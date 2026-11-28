@@ -97,16 +97,99 @@ static void test_owners_are_warned(void)
     ev = next_event(lordz);
     CHECK(ev.kind == EV_WORKER_DEAD && strstr(ev.text, "Worker 1001 DEAD") != NULL);
 
+    /* The two jobs are then rescued: one "moved back to QUEUED" notice each. */
+    CHECK(next_event(lordz).kind == EV_JOB_REQUEUED);
+    CHECK(next_event(lordz).kind == EV_JOB_REQUEUED);
+
     char c;
     CHECK(recv(lordz, &c, 1, MSG_PEEK | MSG_DONTWAIT) < 0); /* nothing more for lordz */
     CHECK(recv(mdot, &c, 1, MSG_PEEK | MSG_DONTWAIT) < 0);  /* and mdot owns nothing there */
     puts("ok  each owner is warned once, others are not bothered");
 }
 
+static void test_rescue_and_retry(void)
+{
+    int lordz = add_client("lordz");
+    worker_t *w1 = add_worker(2, 512);
+    worker_t *w2 = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w1, 1);
+
+    CHECK(heartbeat(w2, 5, 0) == 0); /* w2 keeps talking, w1 has been silent since 0 */
+    sched_check_workers(&s, 6);
+    CHECK(w1->state == WORKER_DEAD && w2->state == WORKER_ALIVE);
+
+    CHECK(j->state == JOB_QUEUED && j->attempt == 1 && j->worker_id == 0);
+    event_t ev = next_event(lordz);
+    CHECK(ev.kind == EV_WORKER_DEAD);
+    ev = next_event(lordz);
+    CHECK(ev.kind == EV_JOB_REQUEUED);
+    CHECK(strstr(ev.text, "Job 1 (attempt 1) moved back to QUEUED.") != NULL);
+
+    sched_pass(&s, 6); /* the rescued job goes to the surviving worker */
+    CHECK(j->state == JOB_RUNNING && j->worker_id == w2->id && j->attempt == 2);
+    puts("ok  jobs of a dead worker go back to QUEUED and run elsewhere (attempt 2)");
+}
+
+static void test_retry_limit(void)
+{
+    int lordz = add_client("lordz");
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, MAX_ATTEMPTS); /* last attempt */
+
+    sched_worker_lost(&s, w, "test", 1);
+    CHECK(j->state == JOB_FAILED_PERMANENT);
+    CHECK(j->reason[0] != '\0');
+
+    event_t ev = next_event(lordz);
+    CHECK(ev.kind == EV_WORKER_DEAD);
+    ev = next_event(lordz);
+    CHECK(ev.kind == EV_JOB_FAILED_PERMANENT && strstr(ev.text, "FAILED_PERMANENT after 3 attempts") != NULL);
+
+    add_worker(2, 512);
+    sched_pass(&s, 1);
+    CHECK(j->state == JOB_FAILED_PERMANENT); /* never tried again */
+    puts("ok  after MAX_ATTEMPTS the job is FAILED_PERMANENT, not retried");
+}
+
+static void test_only_its_running_jobs(void)
+{
+    worker_t *w1 = add_worker(4, 1024);
+    worker_t *w2 = add_worker(4, 1024);
+    job_t *mine = add_job(1, 100), *other = add_job(1, 100), *waiting = add_job(1, 100);
+    job_t *done = add_job(1, 100);
+    make_running(mine, w1, 1);
+    make_running(other, w2, 1);
+    make_running(done, w1, 1);
+    CHECK(job_set_state(done, JOB_COMPLETED, 0) == 0);
+
+    sched_worker_lost(&s, w1, "test", 1);
+    CHECK(mine->state == JOB_QUEUED);
+    CHECK(other->state == JOB_RUNNING && other->worker_id == w2->id); /* a different worker's job */
+    CHECK(waiting->state == JOB_QUEUED);                               /* never placed */
+    CHECK(done->state == JOB_COMPLETED);                               /* already over */
+    puts("ok  only the dead worker's RUNNING jobs are touched");
+}
+
+static void test_rescue_ignores_full_queue(void)
+{
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+    for (int i = 0; i < QUEUE_CAPACITY; i++)
+        add_job(1, 100); /* the queue is already full */
+
+    sched_worker_lost(&s, w, "test", 1);
+    CHECK(j->state == JOB_QUEUED); /* a rescued job is never dropped */
+    puts("ok  a rescued job is requeued even when the queue is full");
+}
+
 int main(void)
 {
     void (*tests[])(void) = {test_ladder, test_heartbeat_revives, test_suspected_gets_no_jobs,
-                             test_owners_are_warned};
+                             test_owners_are_warned, test_rescue_and_retry, test_retry_limit,
+                             test_only_its_running_jobs, test_rescue_ignores_full_queue};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)
     {
         setup(ALGO_FIFO);
