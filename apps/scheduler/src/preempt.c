@@ -7,6 +7,7 @@
 
 #include "jobs.h"
 #include "log.h"
+#include "transfer.h"
 
 /* Would `j` fit in these free resources? */
 static bool room_for(uint32_t cores, uint32_t ram, uint32_t gpu, const job_t *j)
@@ -99,6 +100,7 @@ worker_t *preempt_for(sched_t *s, const job_t *j, time_t now)
         kill_job_t kill = {.job_id = htonl(v->id), .reason = KILL_PREEMPT};
         conn_send(best->conn, MSG_KILL_JOB, 0, &kill, sizeof kill);
         sched_release_resources(best, v);
+        transfers_drop_job(s, v->id); /* its program may still be on its way: stop sending it */
 
         log_line(SCHED_LOG_TAG, "Job %u preempted on Worker %u to make room for Job %u", v->id, best->id, j->id);
         sched_event(s, v, EV_JOB_REQUEUED, "[Event] Job %u preempted on Worker %u by Job %u and moved back to QUEUED.",

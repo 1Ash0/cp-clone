@@ -6,6 +6,7 @@
  */
 
 #include "jobs.h"
+#include "net.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,7 @@ static inline int open_pair(conn_t **conn_out)
 {
     int sv[2];
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    CHECK(set_nonblocking(sv[0]) == 0); /* the scheduler's side must never block, like a real connection */
     conn_t *c = conn_new(sv[0], NULL, 1);
     s.conns = realloc(s.conns, (s.nconns + 1) * sizeof *s.conns);
     s.conns[s.nconns++] = c;

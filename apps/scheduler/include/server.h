@@ -34,6 +34,18 @@ typedef struct
 } skip_pair_t;
 #define MAX_SKIP_PAIRS 128
 
+/* A program being streamed to a worker (transfer.c). */
+typedef struct
+{
+    uint32_t job_id;
+    uint32_t worker_id;
+    conn_t *conn;
+    int fd;
+    uint64_t offset, size;
+    char hash[HASH_HEX_LEN];
+    char program[MAX_PATH_LEN]; /* for the log */
+} transfer_t;
+
 typedef struct sched
 {
     sched_algo_t algo;
@@ -56,6 +68,9 @@ typedef struct sched
 
     follow_t *follows;
     size_t nfollows, cfollows;
+
+    transfer_t *transfers; /* programs on their way to workers */
+    size_t ntransfers, ctransfers;
 
     cron_t *crons; /* templates, cancelled ones included (ids are never reused) */
     size_t ncrons, ccrons;

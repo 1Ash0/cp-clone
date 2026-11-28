@@ -16,6 +16,7 @@
 #include "jobs.h"
 #include "log.h"
 #include "logs.h"
+#include "transfer.h"
 #include "net.h"
 
 /* ---------- args / init ---------- */
@@ -347,6 +348,7 @@ static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 static void on_disconnect(sched_t *s, conn_t *c, time_t now)
 {
     logs_drop_conn(s, c); /* it can no longer follow anything */
+    transfers_drop_conn(s, c); /* and nothing more is sent to it */
     if (c->role == ROLE_WORKER)
     {
         /* A dropped socket is as good as missed heartbeats: the worker is gone
@@ -536,6 +538,8 @@ void sched_run(sched_t *s)
                 discovery_serve(s->discovery_fd, s->port, SCHED_LOG_TAG);
         }
 
+        transfers_pump(s); /* programs on their way: as much as the connections will take now */
+
         sweep_dead(s, now);
 
         if (now - s->last_tick >= SCHED_TICK_SEC)
@@ -577,6 +581,12 @@ void sched_shutdown(sched_t *s)
     free(s->crons);
     s->crons = NULL;
     s->ncrons = s->ccrons = 0;
+
+    for (size_t i = 0; i < s->ntransfers; i++)
+        close(s->transfers[i].fd);
+    free(s->transfers);
+    s->transfers = NULL;
+    s->ntransfers = s->ctransfers = 0;
 
     if (s->listen_fd >= 0)
         close(s->listen_fd);

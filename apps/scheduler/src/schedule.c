@@ -8,6 +8,7 @@
 #include "log.h"
 #include "preempt.h"
 #include "quota.h"
+#include "transfer.h"
 
 /* Can this worker take the job right now? */
 static bool fits(const worker_t *w, const job_t *j)
@@ -146,7 +147,7 @@ static void log_choice(const job_t *j, const worker_t *w, const choice_t *choice
 }
 
 /* Reserve the worker's resources, mark the job RUNNING, tell the worker. */
-static void assign(job_t *j, worker_t *w, const choice_t *choice, time_t now)
+static void assign(sched_t *s, job_t *j, worker_t *w, const choice_t *choice, time_t now)
 {
     log_choice(j, w, choice); /* before the counters change: the comparison must see what the scheduler saw */
     if (job_set_state(j, JOB_RUNNING, now) < 0)
@@ -172,9 +173,21 @@ static void assign(job_t *j, worker_t *w, const choice_t *choice, time_t now)
     a.time_sec = htonl(j->time_sec);
     a.gpu = htonl(j->gpu);
     snprintf(a.owner, sizeof a.owner, "%s", j->owner);
-    a.binary_mode = BIN_PATH_COMMAND; /* file transfer comes with caching */
+    /* A program the scheduler could read goes to the worker as a file; anything else (a bare
+     * command, a path we cannot read now) is run by name. */
+    int program_fd = j->has_file ? transfer_open(j) : -1;
+    if (program_fd >= 0)
+    {
+        a.binary_mode = BIN_FILE_FOLLOWS;
+        a.file_size = pack64(j->file_size);
+        memcpy(a.hash, j->hash, sizeof a.hash);
+    }
+    else
+        a.binary_mode = BIN_PATH_COMMAND;
 
     conn_send(w->conn, MSG_ASSIGN_JOB, 0, &a, sizeof a);
+    if (program_fd >= 0)
+        transfer_begin(s, w, j, program_fd); /* the chunks follow, as the connection allows */
 }
 
 /* PRIORITY only: every AGING_INTERVAL_SEC spent QUEUED improves the
@@ -273,7 +286,7 @@ void sched_pass(sched_t *s, time_t now)
         worker_t *w = pick_worker(s, j, &choice);
         if (w)
         {
-            assign(j, w, &choice, now);
+            assign(s, j, w, &choice, now);
             continue;
         }
 
@@ -283,7 +296,7 @@ void sched_pass(sched_t *s, time_t now)
         if (cleared)
         {
             choice_t made = {.qualified = 1, .runner_up = NULL, .made_room = true};
-            assign(j, cleared, &made, now);
+            assign(s, j, cleared, &made, now);
             continue;
         }
 

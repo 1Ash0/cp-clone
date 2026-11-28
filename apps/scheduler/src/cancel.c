@@ -7,6 +7,7 @@
 #include "jobs.h"
 #include "log.h"
 #include "logs.h"
+#include "transfer.h"
 
 void job_cancel(sched_t *s, job_t *j, const char *requested_by, time_t now)
 {
@@ -29,6 +30,7 @@ void job_cancel(sched_t *s, job_t *j, const char *requested_by, time_t now)
                  j->id, j->worker_id, requested_by);
     }
 
+    transfers_drop_job(s, j->id); /* no point finishing sending a program for a cancelled job */
     if (job_set_state(j, JOB_CANCELLED, now) < 0)
         return;
     if (strcmp(was, "RUNNING") != 0)
