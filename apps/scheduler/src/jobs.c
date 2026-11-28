@@ -10,6 +10,7 @@
 #include "deps.h"
 #include "log.h"
 #include "logs.h"
+#include "sha1.h"
 
 /* ---------- job table ---------- */
 
@@ -50,6 +51,27 @@ static job_t *add_job(sched_t *s, time_t now, job_state_t initial)
     return j;
 }
 
+/* If the command is a path to a file the scheduler can read, remember what is in it (its
+ * SHA-1), so the program can be sent to a worker once and recognised afterwards. A bare
+ * command name such as `ls` is found in PATH on the worker: nothing to send. A path that
+ * cannot be read here also just runs by path. */
+static void attach_program(job_t *j)
+{
+    j->has_file = false;
+    if (!strchr(j->command, '/'))
+        return;
+
+    if (sha1_file(j->command, j->hash, &j->file_size) < 0)
+    {
+        log_line(SCHED_LOG_TAG, "Job %u: cannot read '%s' here, it will run by path on the worker",
+                 j->id, j->command);
+        return;
+    }
+    j->has_file = true;
+    log_line(SCHED_LOG_TAG, "Job %u: '%s' is %llu bytes, sha1 %.8s...", j->id, j->command,
+             (unsigned long long)j->file_size, j->hash);
+}
+
 job_t *jobs_create(sched_t *s, const job_spec_t *spec, job_state_t initial, time_t now)
 {
     job_t *j = add_job(s, now, initial);
@@ -64,6 +86,7 @@ job_t *jobs_create(sched_t *s, const job_spec_t *spec, job_state_t initial, time
     j->prio = spec->prio;
     j->preemptible = spec->preemptible;
     j->group_id = spec->group_id;
+    attach_program(j);
     return j;
 }
 

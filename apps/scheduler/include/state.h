@@ -96,6 +96,11 @@ typedef struct job
     char reason[MAX_REASON]; /* why it failed, empty otherwise (shown by status) */
 
     bool started;            /* the worker has confirmed this run is going (JOB_STARTED) */
+
+    /* the program itself, when the scheduler could read it (a path, not a bare command) */
+    bool has_file;
+    char hash[HASH_HEX_LEN]; /* SHA-1 of its content */
+    uint64_t file_size;
     uint32_t held_by;        /* preempted: wait until this priority 1 job has started, 0 = no hold */
 
     /* what the job uses: live from heartbeats while it runs, final once it is over */
