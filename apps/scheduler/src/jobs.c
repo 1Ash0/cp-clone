@@ -127,8 +127,7 @@ static bool is_finished(job_state_t st)
            st == JOB_FAILED_PERMANENT;
 }
 
-/* Anyone may look at any job. Live telemetry fields stay zero until the
- * workers report them (later step). */
+/* Anyone may look at any job. */
 int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                   const uint8_t *payload, time_t now)
 {
@@ -155,6 +154,9 @@ int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         r.worker_id = htonl(j->worker_id);
         r.attempt = j->attempt;
         r.ram_limit_mb = htonl(j->ram_mb);
+        r.ram_used_mb = htonl(j->ram_used_mb); /* live while running, the peak once finished */
+        r.page_faults = pack64(j->page_faults);
+        r.cpu_time_ms = pack64(j->cpu_time_ms);
         r.finished = is_finished(j->state);
         snprintf(r.reason, sizeof r.reason, "%s", j->reason);
     }

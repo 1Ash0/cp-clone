@@ -45,6 +45,8 @@ check "nodes has the cluster header" "--- Cluster Status ---"
 check "status shows state"      "\[Job 1\] Status: COMPLETED"
 check "status shows the owner"  "\[Job 1\] User: smoke"
 check "status shows the worker" "\[Job 1\] Assigned to: Worker 1001"
+check "status shows peak RAM"    "- Peak RAM: [0-9]*MB / 100MB Limit"
+check "status shows CPU time"    "- CPU Time: [0-9.]*s"
 check "status shows the reason" "\[Job 2\] Reason: Exited with code 1"
 check "status of unknown job"   "\[Job 99\] NO_SUCH_JOB"
 

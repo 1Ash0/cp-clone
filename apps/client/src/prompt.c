@@ -73,6 +73,14 @@ static void print_status(const uint8_t *p, uint32_t len)
     }
     printf("[Job %u] Status: %s\n", id, job_state_str(r.state));
     printf("[Job %u] User: %s\n", id, r.user);
+
+    /* Figures exist once the job has started: live while it runs, final (peak RAM) after. */
+    if (r.state == JOB_RUNNING || r.finished) {
+        printf("- %s RAM: %uMB / %uMB Limit\n", r.finished ? "Peak" : "Current",
+               ntohl(r.ram_used_mb), ntohl(r.ram_limit_mb));
+        printf("- Page Faults: %llu\n", (unsigned long long)unpack64(r.page_faults));
+        printf("- CPU Time: %.1fs\n", (double)unpack64(r.cpu_time_ms) / 1000.0);
+    }
     if (worker) printf("[Job %u] Assigned to: Worker %u\n", id, worker);
     else        printf("[Job %u] Assigned to: None\n", id);
     if (r.reason[0]) printf("[Job %u] Reason: %s\n", id, r.reason);
