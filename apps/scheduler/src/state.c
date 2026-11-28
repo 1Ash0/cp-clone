@@ -28,6 +28,11 @@ static const bool job_ok[NJ][NJ] = {
     /* COMPLETED, FAILED, CANCELLED, FAILED_PERMANENT: terminal */
 };
 
+bool job_state_is_final(job_state_t s)
+{
+    return s == JOB_COMPLETED || s == JOB_FAILED || s == JOB_CANCELLED || s == JOB_FAILED_PERMANENT;
+}
+
 bool worker_transition_valid(worker_state_t from, worker_state_t to)
 {
     if ((int)from < 0 || (int)from >= NW || (int)to < 0 || (int)to >= NW)

@@ -308,6 +308,7 @@ static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_STATUS_REQ] = handle_status,
     [MSG_CANCEL_REQ] = handle_cancel,
     [MSG_LOGS_REQ] = handle_logs_req,
+    [MSG_LOGS_STOP] = handle_logs_stop,
     [MSG_JOB_STARTED] = handle_job_started,
     [MSG_JOB_OUTPUT] = handle_job_output,
     [MSG_JOB_RESULT] = handle_job_result,
@@ -339,6 +340,7 @@ static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
  * fault-tolerance step will move the worker's jobs from here. */
 static void on_disconnect(sched_t *s, conn_t *c, time_t now)
 {
+    logs_drop_conn(s, c); /* it can no longer follow anything */
     if (c->role == ROLE_WORKER)
     {
         /* A dropped socket is as good as missed heartbeats: the worker is gone
@@ -560,6 +562,10 @@ void sched_shutdown(sched_t *s)
     free(s->jobs);
     s->jobs = NULL;
     s->njobs = s->cjobs = 0;
+
+    free(s->follows);
+    s->follows = NULL;
+    s->nfollows = s->cfollows = 0;
 
     if (s->listen_fd >= 0)
         close(s->listen_fd);

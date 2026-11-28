@@ -2,6 +2,7 @@
 #include "protocol_defs.h"
 #include "log.h"
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,10 +100,33 @@ static void print_generic(const uint8_t *p, uint32_t len)
 /* The `logs` request being answered. */
 static struct
 {
+    bool active;      /* a request is open: frames for any other request are stale */
+    uint32_t req_id;  /* the request they must answer */
     uint32_t job_id;
-    bool got_text;   /* any output arrived for it */
-    char last_char;  /* the last byte printed, to end the line properly */
+    bool following;   /* `-f`: it stays open until the job ends or Ctrl+C */
+    bool got_text;    /* any output arrived for it */
+    char last_char;   /* the last byte printed, to end the line properly */
 } logs;
+
+/* Ctrl+C while following ends the follow, not the client. The handler only sets a
+   flag; the loop does the work. It is installed only while following, so at the
+   plain prompt Ctrl+C still quits like in any program. */
+static volatile sig_atomic_t interrupted;
+
+static void on_sigint(int sig)
+{
+    (void)sig;
+    interrupted = 1;
+}
+
+static void catch_sigint(bool on)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on ? on_sigint : SIG_DFL; /* no SA_RESTART: poll() must wake up */
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
+}
 
 /* A piece of the job's output: print it exactly as it is. No prompt: more may follow. */
 static void print_log_data(const uint8_t *p, uint32_t len)
@@ -127,10 +151,34 @@ static void print_log_end(const uint8_t *p, uint32_t len)
         printf("[Client] No such job (%u).\n", id);
     else if (e.err != ERR_OK)
         printf("[Client] Could not read the logs of Job %u: %s\n", id, err_str(e.err));
-    else if (!logs.got_text)
+    else if (!logs.got_text && !logs.following)
         printf("[Client] Job %u has not written anything yet.\n", id);
-    else if (logs.last_char != '\n')
+    else if (logs.got_text && logs.last_char != '\n')
         puts("");                               /* the output stopped mid-line: end it */
+
+    if (logs.following && e.err == ERR_OK) {
+        printf("-- Job %u finished --\n", id);  /* the end of a follow */
+    }
+    if (logs.following) {
+        logs.following = false;
+        catch_sigint(false);
+    }
+    logs.active = false;
+}
+
+/* Ctrl+C while following: tell the scheduler, go back to the prompt. */
+static void stop_following(int fd)
+{
+    interrupted = 0;
+    if (!logs.following)
+        return;
+    logs.following = false;
+    logs.active = false;
+    catch_sigint(false);
+    logs_stop_t st = { .job_id = htonl(logs.job_id) };
+    send_msg(fd, MSG_LOGS_STOP, next_req_id++, &st, sizeof st);
+    puts("");
+    show_prompt();
 }
 
 /* Events arrive whenever the scheduler likes, so start on a fresh line. */
@@ -171,14 +219,20 @@ static int run_command(int fd, char *line)
 
     if (!strcmp(cmd, "logs")) {
         char *end = NULL;
-        unsigned long id = argc == 2 ? strtoul(argv[1], &end, 10) : 0;
+        bool follow = argc == 3 && !strcmp(argv[2], "-f");
+        unsigned long id = (argc == 2 || follow) ? strtoul(argv[1], &end, 10) : 0;
         if (id == 0 || *end || id > UINT32_MAX) {
-            puts("usage: logs <job_id>");
+            puts("usage: logs <job_id> [-f]");
         } else {
+            logs.active = true;
+            logs.req_id = next_req_id;                  /* send_request() uses this number */
             logs.job_id = (uint32_t)id;
+            logs.following = follow;
             logs.got_text = false;
             logs.last_char = '\n';
-            logs_req_t rq = { .job_id = htonl((uint32_t)id), .follow = 0 };
+            if (follow)
+                catch_sigint(true);
+            logs_req_t rq = { .job_id = htonl((uint32_t)id), .follow = follow };
             return send_request(fd, MSG_LOGS_REQ, &rq, sizeof rq);
         }
     } else if (!strcmp(cmd, "status") || !strcmp(cmd, "cancel")) {
@@ -221,7 +275,11 @@ client_exit_t client_run(int fd)
     show_prompt();
 
     for (;;) {
-        if (poll(pf, 2, -1) < 0) continue;       /* EINTR: just retry */
+        /* While following, wake up now and then so a Ctrl+C is noticed promptly. */
+        int ready = poll(pf, 2, logs.following ? 200 : -1);
+        if (interrupted)
+            stop_following(fd);
+        if (ready < 0) continue;                 /* EINTR: just retry */
 
         if (pf[0].revents & (POLLIN | POLLHUP)) {
             char ch;
@@ -244,7 +302,7 @@ client_exit_t client_run(int fd)
                 why = CLIENT_DISCONNECTED;
                 break;
             }
-            bool prompt_again = true;           /* log text arrives in pieces: prompt after the last one */
+            bool prompt_again = !logs.following; /* log text arrives in pieces; no prompt in a follow */
             if (hdr.type == MSG_NODES_RESP)
                 print_nodes(buf, hdr.length);
             else if (hdr.type == MSG_SUBMIT_RESP)
@@ -253,11 +311,17 @@ client_exit_t client_run(int fd)
                 print_status(buf, hdr.length);
             else if (hdr.type == MSG_GENERIC_RESP)
                 print_generic(buf, hdr.length);
-            else if (hdr.type == MSG_LOG_DATA) {
-                print_log_data(buf, hdr.length);
+            else if (hdr.type == MSG_LOG_DATA || hdr.type == MSG_LOG_END) {
                 prompt_again = false;
-            } else if (hdr.type == MSG_LOG_END)
-                print_log_end(buf, hdr.length);
+                if (!logs.active || hdr.req_id != logs.req_id)
+                    ;                           /* a leftover of a follow we already left */
+                else if (hdr.type == MSG_LOG_DATA)
+                    print_log_data(buf, hdr.length);
+                else {
+                    print_log_end(buf, hdr.length);
+                    prompt_again = true;        /* the last frame of the answer: back to the prompt */
+                }
+            }
             else if (hdr.type == MSG_EVENT)
                 print_event(buf, hdr.length);
             else

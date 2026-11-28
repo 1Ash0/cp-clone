@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "log.h"
+#include "logs.h"
 
 /* ---------- job table ---------- */
 
@@ -121,12 +122,6 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 
 /* ---------- STATUS ---------- */
 
-static bool is_finished(job_state_t st)
-{
-    return st == JOB_COMPLETED || st == JOB_FAILED || st == JOB_CANCELLED ||
-           st == JOB_FAILED_PERMANENT;
-}
-
 /* Anyone may look at any job. */
 int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                   const uint8_t *payload, time_t now)
@@ -157,7 +152,7 @@ int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         r.ram_used_mb = htonl(j->ram_used_mb); /* live while running, the peak once finished */
         r.page_faults = pack64(j->page_faults);
         r.cpu_time_ms = pack64(j->cpu_time_ms);
-        r.finished = is_finished(j->state);
+        r.finished = job_state_is_final(j->state);
         snprintf(r.reason, sizeof r.reason, "%s", j->reason);
     }
     return conn_send(c, MSG_STATUS_RESP, hdr->req_id, &r, sizeof r);
@@ -258,6 +253,7 @@ int handle_job_output(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     size_t n = hdr->length - sizeof oh;
     if (ring_append(&j->log, bytes, n) < 0)
         log_line(SCHED_LOG_TAG, "Out of memory keeping Job %u's output", j->id);
+    logs_forward(s, j, bytes, n);
     return 0;
 }
 
@@ -319,6 +315,7 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         sched_event(s, j, EV_JOB_COMPLETED, "[Event] Job %u COMPLETED successfully.", j->id);
     else
         sched_event(s, j, EV_JOB_FAILED, "[Event] Job %u FAILED. Reason: %s.", j->id, j->reason);
+    logs_job_finished(s, j); /* after the event; the worker sent all the output before its report */
     sched_pass(s, now); /* the job's resources are free again */
     return 0;
 }

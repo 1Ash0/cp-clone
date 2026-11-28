@@ -6,6 +6,7 @@
 
 #include "jobs.h"
 #include "log.h"
+#include "logs.h"
 
 void job_cancel(sched_t *s, job_t *j, const char *requested_by, time_t now)
 {
@@ -34,6 +35,7 @@ void job_cancel(sched_t *s, job_t *j, const char *requested_by, time_t now)
         log_line(SCHED_LOG_TAG, "Job %u cancelled (requested by %s)", j->id, requested_by);
     sched_event(s, j, EV_JOB_CANCELLED, "[Event] Job %u %s -> CANCELLED (requested by %s).",
                 j->id, was, requested_by);
+    logs_job_finished(s, j);
 }
 
 /* The reply to a cancel request: a status and a sentence. */

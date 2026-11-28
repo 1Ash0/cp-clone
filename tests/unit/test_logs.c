@@ -2,6 +2,7 @@
 // buffer (the newest 64 KB), and only the right worker's current attempt counts.
 
 #include "fixture.h"
+#include "cancel.h"
 #include "health.h"
 #include "logs.h"
 
@@ -114,12 +115,53 @@ static void test_only_the_newest_64k(void)
 
 /* ---- `logs <job_id>` ---- */
 
-/* Ask for a job's logs as a client would. */
-static void ask_logs(conn_t *client, uint32_t job_id)
+/* Ask for a job's logs as a client would (`logs <id>`, or `logs <id> -f`). */
+static void ask_logs_mode(conn_t *client, uint32_t job_id, uint8_t follow)
 {
-    logs_req_t rq = {.job_id = htonl(job_id), .follow = 0};
+    logs_req_t rq = {.job_id = htonl(job_id), .follow = follow};
     msg_hdr_t hdr = {.type = MSG_LOGS_REQ, .req_id = 11, .length = sizeof rq};
     CHECK(handle_logs_req(&s, client, &hdr, (const uint8_t *)&rq, 1) == 0);
+}
+
+static void ask_logs(conn_t *client, uint32_t job_id) { ask_logs_mode(client, job_id, 0); }
+static void ask_follow(conn_t *client, uint32_t job_id) { ask_logs_mode(client, job_id, 1); }
+
+/* The next frame must be LOG_DATA with exactly this text. */
+static void expect_text(int fd, const char *text)
+{
+    msg_hdr_t hdr;
+    uint8_t buf[OUTPUT_CHUNK_SIZE + 64];
+    CHECK(recv_msg(fd, &hdr, buf, sizeof buf) == 0);
+    CHECK(hdr.type == MSG_LOG_DATA && hdr.req_id == 11);
+    CHECK(hdr.length == sizeof(log_data_hdr_t) + strlen(text));
+    CHECK(memcmp(buf + sizeof(log_data_hdr_t), text, strlen(text)) == 0);
+}
+
+/* The next frame must be LOG_END with this error code. */
+static void expect_end(int fd, err_code_t err)
+{
+    msg_hdr_t hdr;
+    log_end_t e;
+    CHECK(recv_msg(fd, &hdr, &e, sizeof e) == 0);
+    CHECK(hdr.type == MSG_LOG_END && hdr.req_id == 11 && e.err == err);
+}
+
+static int nothing_waiting(int fd)
+{
+    char b;
+    return recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT) < 0;
+}
+
+/* The worker reports the job over, as handle_job_result sees it. */
+static void job_ends(worker_t *w, const job_t *j, uint8_t outcome)
+{
+    job_result_t res;
+    memset(&res, 0, sizeof res);
+    res.job_id = htonl(j->id);
+    res.attempt = j->attempt;
+    res.outcome = outcome;
+    msg_hdr_t hdr = {.type = MSG_JOB_RESULT, .length = sizeof res};
+    CHECK(handle_job_result(&s, w->conn, &hdr, (const uint8_t *)&res, 9) == 0);
 }
 
 /* Read the reply: all LOG_DATA text into `text`, up to the LOG_END. Returns the
@@ -214,9 +256,135 @@ static void test_logs_big_output(void)
     puts("ok  logs: long output is sent in pieces, with a note that the start is gone");
 }
 
+/* ---- `logs <job_id> -f` ---- */
+
+static void test_follow_streams_until_the_end(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+    CHECK(send_output(w, j, 1, "first\n", 1) == 0);
+
+    ask_follow(c, j->id);
+    expect_text(fd, "first\n"); /* what is already there... */
+    CHECK(nothing_waiting(fd) && s.nfollows == 1); /* ...and no LOG_END: the job is still going */
+
+    CHECK(send_output(w, j, 1, "second\n", 2) == 0);
+    expect_text(fd, "second\n"); /* new output is forwarded at once */
+    CHECK(send_output(w, j, 1, "third\n", 3) == 0);
+    expect_text(fd, "third\n");
+
+    job_ends(w, j, JOB_COMPLETED);
+    CHECK(next_event(fd).kind == EV_JOB_COMPLETED); /* the owner's event... */
+    expect_end(fd, ERR_OK);                         /* ...then the follow ends */
+    CHECK(s.nfollows == 0);
+    puts("ok  follow: existing output, then new output as it arrives, then LOG_END");
+}
+
+static void test_follow_several_clients(void)
+{
+    int a = add_client("lordz");
+    conn_t *ca = last_conn();
+    int b = add_client("mdot");
+    conn_t *cb = last_conn();
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+
+    ask_follow(ca, j->id);
+    ask_follow(cb, j->id);
+    CHECK(s.nfollows == 2);
+    CHECK(send_output(w, j, 1, "hi\n", 1) == 0);
+    expect_text(a, "hi\n");
+    expect_text(b, "hi\n");
+    puts("ok  follow: every follower gets the output");
+}
+
+static void test_follow_stop_and_disconnect(void)
+{
+    int a = add_client("lordz");
+    conn_t *ca = last_conn();
+    int b = add_client("mdot");
+    conn_t *cb = last_conn();
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+    ask_follow(ca, j->id);
+    ask_follow(cb, j->id);
+
+    logs_stop_t st = {.job_id = htonl(j->id)}; /* lordz presses Ctrl+C */
+    msg_hdr_t hdr = {.type = MSG_LOGS_STOP, .length = sizeof st};
+    CHECK(handle_logs_stop(&s, ca, &hdr, (const uint8_t *)&st, 1) == 0);
+    CHECK(s.nfollows == 1);
+
+    logs_drop_conn(&s, cb); /* mdot's connection goes away */
+    CHECK(s.nfollows == 0);
+
+    CHECK(send_output(w, j, 1, "late\n", 2) == 0);
+    CHECK(nothing_waiting(a) && nothing_waiting(b));
+    puts("ok  follow: stopping and disconnecting both end the subscription");
+}
+
+static void test_follow_ends_however_the_job_ends(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    worker_t *w = add_worker(2, 512);
+
+    job_t *failed = add_job(1, 100);
+    make_running(failed, w, 1);
+    ask_follow(c, failed->id);
+    job_ends(w, failed, JOB_FAILED);
+    CHECK(next_event(fd).kind == EV_JOB_FAILED); /* the owner's event, then the end of the follow */
+    expect_end(fd, ERR_OK);
+
+    job_t *cancelled = add_job(1, 100);
+    make_running(cancelled, w, 1);
+    ask_follow(c, cancelled->id);
+    job_cancel(&s, cancelled, "lordz", 5);
+    CHECK(next_event(fd).kind == EV_JOB_CANCELLED); /* the owner's event, then the end of the follow */
+    expect_end(fd, ERR_OK);
+
+    job_t *given_up = add_job(1, 100);
+    make_running(given_up, w, MAX_ATTEMPTS);
+    ask_follow(c, given_up->id);
+    sched_worker_lost(&s, w, "test", 6); /* last attempt, worker died: FAILED_PERMANENT */
+    CHECK(next_event(fd).kind == EV_WORKER_DEAD);
+    CHECK(next_event(fd).kind == EV_JOB_FAILED_PERMANENT);
+    expect_end(fd, ERR_OK);
+    CHECK(s.nfollows == 0);
+    puts("ok  follow: ends when the job fails, is cancelled, or is given up on");
+}
+
+static void test_follow_finished_and_unknown(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    worker_t *w = add_worker(2, 512);
+    job_t *done = add_job(1, 100);
+    make_running(done, w, 1);
+    CHECK(send_output(w, done, 1, "all of it\n", 1) == 0);
+    job_ends(w, done, JOB_COMPLETED);
+
+    CHECK(next_event(fd).kind == EV_JOB_COMPLETED); /* from job_ends above */
+    ask_follow(c, done->id); /* nothing to follow: the output, then the end, no subscription */
+    expect_text(fd, "all of it\n");
+    expect_end(fd, ERR_OK);
+    CHECK(s.nfollows == 0);
+
+    ask_follow(c, 777);
+    expect_end(fd, ERR_NO_SUCH_JOB);
+    CHECK(s.nfollows == 0);
+    puts("ok  follow: a finished job gets its output and an immediate end, an unknown one an error");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_logs_shows_the_output, test_logs_edge_cases, test_logs_big_output,
+    void (*tests[])(void) = {test_follow_streams_until_the_end, test_follow_several_clients,
+                             test_follow_stop_and_disconnect, test_follow_ends_however_the_job_ends,
+                             test_follow_finished_and_unknown, test_logs_shows_the_output, test_logs_edge_cases, test_logs_big_output,
                              test_output_is_kept, test_wrong_senders_are_ignored,
                              test_only_workers_send_output, test_new_attempt_starts_a_new_log,
                              test_only_the_newest_64k};

@@ -82,6 +82,9 @@ typedef struct job
     uint32_t n_deps;
 } job_t;
 
+/* COMPLETED, FAILED, CANCELLED and FAILED_PERMANENT: the job will never run again. */
+bool job_state_is_final(job_state_t s);
+
 /* Pure table lookups. Same-state "transitions" are invalid. */
 bool worker_transition_valid(worker_state_t from, worker_state_t to);
 bool job_transition_valid(job_state_t from, job_state_t to);

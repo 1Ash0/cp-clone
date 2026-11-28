@@ -18,6 +18,14 @@
 #define WORKER_ID_FIRST 1001
 #define JOB_ID_FIRST 1
 
+/* A client following a job's output live (`logs <id> -f`). */
+typedef struct
+{
+    conn_t *conn;
+    uint32_t job_id;
+    uint32_t req_id; /* the request it answers: every frame carries it */
+} follow_t;
+
 typedef struct sched
 {
     sched_algo_t algo;
@@ -37,6 +45,9 @@ typedef struct sched
     job_t **jobs; /* individually allocated, in submit order, never removed */
     size_t njobs, cjobs;
     uint32_t next_job_id; /* starts at JOB_ID_FIRST */
+
+    follow_t *follows;
+    size_t nfollows, cfollows;
 
     uint64_t next_conn_serial;
     time_t last_tick;
