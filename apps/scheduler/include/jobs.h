@@ -12,3 +12,6 @@ job_t *sched_find_job(sched_t *s, uint32_t id);
 /* client -> scheduler */
 int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                   const uint8_t *payload, time_t now);
+
+/* schedule.c: one scheduling pass over the queue (runs from the 1 s tick). */
+void sched_pass(sched_t *s, time_t now);

@@ -423,11 +423,10 @@ static void sweep_dead(sched_t *s, time_t now)
 
 /* ---------- main loop ---------- */
 
-/* Placeholder: the scheduling pass lands here (needs only `now`). */
+/* Once a second: everything time-driven runs from here. */
 static void sched_tick(sched_t *s, time_t now)
 {
-    (void)s;
-    (void)now;
+    sched_pass(s, now);
 }
 
 void sched_run(sched_t *s)
