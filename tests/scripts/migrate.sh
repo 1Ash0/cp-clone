@@ -78,6 +78,10 @@ check "migrating a job that is not running is refused" "$OUT/client.log" "Only a
 # a job that ignores SIGTERM is killed after 2 s, and still moves
 echo "submit $BIN/stubborn -cores 1 -ram 100 -time 120 -prio 2" >&3
 wait_for "$OUT/client.log" "Job 2 RUNNING" 8
+# RUNNING is announced when the job is assigned: wait until the process really runs and has
+# had a moment to set up its SIGTERM handling, or the signal would kill it politely
+for _ in $(seq 25); do cat "$OUT/worker1.log" "$OUT/worker2.log" | grep -q "Job 2 started" && break; sleep 0.2; done
+sleep 1
 echo "migrate 2" >&3
 wait_for "$OUT/client.log" "Job 2 stopped on Worker" 10
 if cat "$OUT/worker1.log" "$OUT/worker2.log" | grep -q "Job 2: still running 2 s after SIGTERM, killing it"; then echo "ok   a job that ignores SIGTERM is killed after 2 s"
