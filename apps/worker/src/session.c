@@ -47,7 +47,7 @@ session_result_t worker_session(const worker_cfg_t *cfg, const job_user_t *user)
     ctx_init(&ctx, fd, wid, user);
     log_line(ctx.tag, "Registered successfully. ID: %u. Capacity: %u Cores, %uMB RAM, %u GPU.",
              wid, caps.cores, caps.ram_mb, caps.gpus);
-    log_line(ctx.tag, "Waiting for jobs...");
+    log_line(ctx.tag, "Heartbeat active. Waiting for jobs...");
 
     worker_loop(&ctx);                                   /* returns when the connection ends */
 
