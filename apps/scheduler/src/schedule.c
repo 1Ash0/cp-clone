@@ -96,6 +96,7 @@ static worker_t *pick_worker(sched_t *s, const job_t *j, choice_t *choice)
     worker_t *best = NULL;
     choice->qualified = 0;
     choice->runner_up = NULL;
+    choice->made_room = false; /* only preempt_for's caller sets this; the caller's struct is not initialised */
 
     for (size_t i = 0; i < s->nworkers; i++)
     {
