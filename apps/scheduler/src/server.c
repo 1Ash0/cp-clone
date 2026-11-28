@@ -289,6 +289,8 @@ static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_LOGIN] = handle_login,
     [MSG_NODES_REQ] = handle_nodes,
     [MSG_SUBMIT] = handle_submit,
+    [MSG_JOB_STARTED] = handle_job_started,
+    [MSG_JOB_RESULT] = handle_job_result,
 };
 
 static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,

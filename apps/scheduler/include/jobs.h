@@ -13,5 +13,15 @@ job_t *sched_find_job(sched_t *s, uint32_t id);
 int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                   const uint8_t *payload, time_t now);
 
+/* worker -> scheduler */
+int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                       const uint8_t *payload, time_t now);
+int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                      const uint8_t *payload, time_t now);
+
+/* Push an [Event] line to every session logged in as the job's owner. */
+void sched_event(sched_t *s, const job_t *j, event_kind_t kind,
+                 const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+
 /* schedule.c: one scheduling pass over the queue (runs from the 1 s tick). */
 void sched_pass(sched_t *s, time_t now);

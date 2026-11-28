@@ -51,6 +51,16 @@ static void print_submit_resp(const uint8_t *p, uint32_t len)
         printf("Submit failed (%s): %s\n", err_str(r.err), r.message);
 }
 
+/* Events arrive whenever the scheduler likes, so start on a fresh line. */
+static void print_event(const uint8_t *p, uint32_t len)
+{
+    event_t ev;
+    if (len != sizeof ev) return;
+    memcpy(&ev, p, sizeof ev);
+    ev.text[sizeof ev.text - 1] = '\0';
+    printf("\n%s\n", ev.text);
+}
+
 /* Send a request and leave the prompt for the reply to bring back. */
 static int send_request(int fd, uint16_t type, const void *payload, uint32_t len)
 {
@@ -128,6 +138,8 @@ void client_run(int fd)
                 print_nodes(buf, hdr.length);
             else if (hdr.type == MSG_SUBMIT_RESP)
                 print_submit_resp(buf, hdr.length);
+            else if (hdr.type == MSG_EVENT)
+                print_event(buf, hdr.length);
             else
                 log_line(CLIENT_LOG_TAG, "ignoring %s", msg_type_str(hdr.type));
             show_prompt();

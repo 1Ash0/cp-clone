@@ -117,3 +117,109 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     reply_submit(c, hdr->req_id, ERR_OK, j, "Queued");
     return 0;
 }
+
+/* ---------- events ---------- */
+
+void sched_event(sched_t *s, const job_t *j, event_kind_t kind,
+                 const char *fmt, ...)
+{
+    event_t ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = kind;
+    ev.job_id = htonl(j->id);
+    ev.worker_id = htonl(j->worker_id);
+    ev.attempt = j->attempt;
+
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(ev.text, sizeof ev.text, fmt, ap);
+    va_end(ap);
+
+    for (size_t i = 0; i < s->nconns; i++)
+    {
+        conn_t *c = s->conns[i];
+        if (c->role == ROLE_CLIENT && strcmp(c->username, j->owner) == 0)
+            conn_send(c, MSG_EVENT, 0, &ev, sizeof ev);
+    }
+}
+
+/* ---------- worker reports ---------- */
+
+/* A report only counts if the job is running, on this worker, in this attempt.
+ * Anything else is a late message from an old run: ignore it. */
+static job_t *running_job_of(sched_t *s, conn_t *c, uint32_t id, uint8_t attempt)
+{
+    job_t *j = sched_find_job(s, id);
+    if (!j || j->state != JOB_RUNNING || j->worker_id != c->worker_id || j->attempt != attempt)
+        return NULL;
+    return j;
+}
+
+static void release(worker_t *w, const job_t *j)
+{
+    w->cores_free += j->cores;
+    w->ram_free_mb += j->ram_mb;
+    w->gpu_free += j->gpu;
+    if (w->running_jobs)
+        w->running_jobs--;
+}
+
+int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                       const uint8_t *payload, time_t now)
+{
+    (void)now;
+    job_started_t m;
+    if (c->role != ROLE_WORKER || hdr->length != sizeof m)
+    {
+        log_line(SCHED_LOG_TAG, "%s: bad JOB_STARTED, closing", c->peer_str);
+        return -1;
+    }
+    memcpy(&m, payload, sizeof m);
+
+    job_t *j = running_job_of(s, c, ntohl(m.job_id), m.attempt);
+    if (!j)
+    {
+        log_line(SCHED_LOG_TAG, "Worker %u: stale JOB_STARTED ignored", c->worker_id);
+        return 0;
+    }
+    log_line(SCHED_LOG_TAG, "Job %u running on worker %u (pid %u)",
+             j->id, j->worker_id, ntohl(m.pid));
+    sched_event(s, j, EV_JOB_RUNNING, "[Event] Job %u is RUNNING on worker %u",
+                j->id, j->worker_id);
+    return 0;
+}
+
+int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                      const uint8_t *payload, time_t now)
+{
+    job_result_t m;
+    if (c->role != ROLE_WORKER || hdr->length != sizeof m)
+    {
+        log_line(SCHED_LOG_TAG, "%s: bad JOB_RESULT, closing", c->peer_str);
+        return -1;
+    }
+    memcpy(&m, payload, sizeof m);
+    m.diagnosis[sizeof m.diagnosis - 1] = '\0';
+
+    if (m.outcome != JOB_COMPLETED && m.outcome != JOB_FAILED)
+    {
+        log_line(SCHED_LOG_TAG, "%s: JOB_RESULT with a bad outcome, closing", c->peer_str);
+        return -1;
+    }
+    job_t *j = running_job_of(s, c, ntohl(m.job_id), m.attempt);
+    if (!j)
+    {
+        log_line(SCHED_LOG_TAG, "Worker %u: stale JOB_RESULT ignored", c->worker_id);
+        return 0;
+    }
+
+    worker_t *w = sched_find_worker(s, c->worker_id);
+    if (w)
+        release(w, j);
+
+    bool ok = m.outcome == JOB_COMPLETED;
+    job_set_state(j, ok ? JOB_COMPLETED : JOB_FAILED, now);
+    sched_event(s, j, ok ? EV_JOB_COMPLETED : EV_JOB_FAILED, "[Event] Job %u %s: %s",
+                j->id, ok ? "COMPLETED" : "FAILED", m.diagnosis);
+    return 0;
+}
