@@ -204,6 +204,79 @@ static void test_load_cannot_override_fit(void)
     puts("ok  load-aware: only workers that qualify are compared");
 }
 
+/* ---- the program already being cached ---- */
+
+#define PROGRAM_HASH "abababababababababababababababababababab"
+
+/* A job that runs a file with this hash. */
+static job_t *program_job_with_hash(void)
+{
+    job_t *j = add_job(1, 100);
+    j->has_file = true;
+    snprintf(j->hash, sizeof j->hash, "%s", PROGRAM_HASH);
+    j->file_size = 1000;
+    snprintf(j->command, sizeof j->command, "/nonexistent/prog"); /* never opened: the cached copy is used */
+    return j;
+}
+
+static void test_cached_worker_wins_among_idle(void)
+{
+    worker_t *plain = add_worker(4, 512), *has_it = add_worker(4, 512);
+    plain->cpu_load_pct = 5;   /* quieter... */
+    has_it->cpu_load_pct = 90; /* ...but only the other one needs no transfer */
+    worker_add_hash(has_it, PROGRAM_HASH);
+
+    job_t *j = program_job_with_hash();
+    sched_pass(&s, 0);
+    CHECK(placed_on(j) == has_it->id);
+    puts("ok  cached: between two idle workers, the one with the program wins, whatever the CPU says");
+}
+
+static void test_idle_without_the_program_beats_busy_with_it(void)
+{
+    worker_t *idle = add_worker(4, 512), *busy = add_worker(4, 512);
+    busy->running_jobs = 1;
+    worker_add_hash(busy, PROGRAM_HASH);
+
+    job_t *j = program_job_with_hash();
+    sched_pass(&s, 0);
+    CHECK(placed_on(j) == idle->id);
+    puts("ok  cached: an idle worker without the program still beats a busy one that has it");
+}
+
+static void test_cached_worker_wins_among_busy(void)
+{
+    worker_t *a = add_worker(4, 512), *b = add_worker(4, 512);
+    a->running_jobs = b->running_jobs = 1;
+    a->cpu_load_pct = 10;
+    b->cpu_load_pct = 80;
+    worker_add_hash(b, PROGRAM_HASH);
+
+    job_t *j = program_job_with_hash();
+    sched_pass(&s, 0);
+    CHECK(placed_on(j) == b->id);
+    puts("ok  cached: between two busy workers, the one with the program wins");
+}
+
+static void test_without_a_cached_copy_the_cpu_decides(void)
+{
+    worker_t *a = add_worker(4, 512), *b = add_worker(4, 512);
+    a->cpu_load_pct = 60;
+    b->cpu_load_pct = 20;
+    job_t *j = program_job_with_hash(); /* nobody has it */
+    sched_pass(&s, 0);
+    CHECK(placed_on(j) == b->id);
+
+    job_t *plain = add_job(1, 100); /* a PATH command has nothing to cache */
+    worker_add_hash(a, PROGRAM_HASH);
+    a->running_jobs = b->running_jobs = 0;
+    a->cpu_load_pct = 10;
+    b->cpu_load_pct = 70;
+    sched_pass(&s, 1);
+    CHECK(placed_on(plain) == a->id); /* lowest CPU: the hash on `a` means nothing for it */
+    puts("ok  cached: with no cached copy, or for a bare command, the CPU rule decides as before");
+}
+
 int main(void)
 {
     setup(ALGO_FIFO);
@@ -225,7 +298,11 @@ int main(void)
     }
 
     void (*choice_tests[])(void) = {test_idle_beats_busy, test_lower_cpu_wins,
-                                    test_fewer_jobs_then_lowest_id, test_load_cannot_override_fit};
+                                    test_fewer_jobs_then_lowest_id, test_load_cannot_override_fit,
+                                    test_cached_worker_wins_among_idle,
+                                    test_idle_without_the_program_beats_busy_with_it,
+                                    test_cached_worker_wins_among_busy,
+                                    test_without_a_cached_copy_the_cpu_decides};
     for (size_t i = 0; i < sizeof choice_tests / sizeof choice_tests[0]; i++)
     {
         setup(ALGO_FIFO);

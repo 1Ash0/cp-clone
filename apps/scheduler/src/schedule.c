@@ -38,6 +38,7 @@ static bool held_back(sched_t *s, job_t *j)
 typedef enum
 {
     WHY_IDLE,
+    WHY_CACHED,
     WHY_CPU,
     WHY_JOBS,
     WHY_TIE
@@ -46,16 +47,25 @@ typedef enum
 /* Which of two qualifying workers is the better choice: negative if a, positive
  * if b, 0 if they are equal. The tiebreakers, in this order:
  *   1. idle (no running jobs) over busy
- *   2. (a cached binary over a missing one: comes with executable caching)
+ *   2. a worker that already has the job's program cached over one that does not (compared
+ *      within the idle group and within the busy group: an idle worker without the program
+ *      still beats a busy one with it)
  *   3. lower CPU load
  *   4. fewer running jobs */
-static int compare_workers(const worker_t *a, const worker_t *b, why_t *why)
+static int compare_workers(const job_t *j, const worker_t *a, const worker_t *b, why_t *why)
 {
     bool a_idle = a->running_jobs == 0, b_idle = b->running_jobs == 0;
     if (a_idle != b_idle)
     {
         *why = WHY_IDLE;
         return a_idle ? -1 : 1;
+    }
+    bool a_cached = j->has_file && worker_has_hash(a, j->hash);
+    bool b_cached = j->has_file && worker_has_hash(b, j->hash);
+    if (a_cached != b_cached)
+    {
+        *why = WHY_CACHED;
+        return a_cached ? -1 : 1;
     }
     if (a->cpu_load_pct != b->cpu_load_pct)
     {
@@ -97,12 +107,12 @@ static worker_t *pick_worker(sched_t *s, const job_t *j, choice_t *choice)
         why_t why;
         if (!best)
             best = w;
-        else if (compare_workers(w, best, &why) < 0)
+        else if (compare_workers(j, w, best, &why) < 0)
         {
             choice->runner_up = best;
             best = w;
         }
-        else if (!choice->runner_up || compare_workers(w, choice->runner_up, &why) < 0)
+        else if (!choice->runner_up || compare_workers(j, w, choice->runner_up, &why) < 0)
             choice->runner_up = w;
     }
     return best;
@@ -125,11 +135,15 @@ static void log_choice(const job_t *j, const worker_t *w, const choice_t *choice
     }
 
     why_t why;
-    compare_workers(w, o, &why);
+    compare_workers(j, w, o, &why);
     switch (why)
     {
     case WHY_IDLE:
         log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (chosen over %u: idle vs busy)", j->id, w->id, o->id);
+        break;
+    case WHY_CACHED:
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (chosen over %u: binary cached vs not cached, both %s)",
+                 j->id, w->id, o->id, w->running_jobs == 0 ? "idle" : "busy");
         break;
     case WHY_CPU:
         log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (chosen over %u: CPU %u%% vs %u%%)",
