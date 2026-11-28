@@ -51,7 +51,19 @@ static void print_submit_resp(const uint8_t *p, uint32_t len)
     memcpy(&r, p, sizeof r);
     r.message[sizeof r.message - 1] = '\0';
 
-    if (r.err == ERR_OK)
+    if (r.err == ERR_OK && r.state == JOB_WAITING) {
+        /* "(WAITING on Job 1)", "(WAITING on Jobs 1, 2, 3)", "(WAITING on Jobs 1, 2, ...)" */
+        char list[160] = "";
+        size_t used = 0;
+        for (unsigned i = 0; i < r.n_waiting_on && used + 12 < sizeof list; i++)
+            used += (size_t)snprintf(list + used, sizeof list - used, "%s%u", i ? ", " : "", ntohl(r.waiting_on[i]));
+        bool more = ntohl(r.waiting_total) > r.n_waiting_on;
+        printf("[Client] Job submitted (WAITING on Job%s %s%s).\n[Client] Job ID assigned: %u\n",
+               ntohl(r.waiting_total) == 1 ? "" : "s", list, more ? ", ..." : "", ntohl(r.id));
+    } else if (r.err == ERR_OK && r.state == JOB_CANCELLED)
+        printf("[Client] Job submitted, but it was cancelled at once: a dependency had already failed.\n"
+               "[Client] Job ID assigned: %u\n", ntohl(r.id));
+    else if (r.err == ERR_OK)
         printf("[Client] Job submitted.\n[Client] Job ID assigned: %u\n", ntohl(r.id));
     else if (r.err == ERR_QUEUE_FULL)
         puts("[Client] The job queue is full. Try again later.");
