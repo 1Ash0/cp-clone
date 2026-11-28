@@ -18,7 +18,7 @@ trap 'stop_all; rm -rf "$OUT"' EXIT
 
 ./scheduler "$PORT" FIFO -discovery-port "$DPORT" >"$OUT/scheduler.log" 2>&1 & PIDS+=($!)
 sleep 0.4
-./worker -cores 4 -ram 1024 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 & PIDS+=($!)
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 4 -ram 1024 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 & PIDS+=($!)
 sleep 1
 
 J="-cores 1 -ram 100 -time 20 -prio 2"

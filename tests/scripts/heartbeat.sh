@@ -20,7 +20,7 @@ BIN=/tmp/osn_testbin
 PIDS=()
 stop_all() {
     for p in "${PIDS[@]:-}"; do [ -n "$p" ] && { kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null; }; done
-    pkill -f "$BIN/spin" 2>/dev/null
+    pkill -x spin 2>/dev/null
     PIDS=()
 }
 trap 'stop_all; rm -rf "$OUT"' EXIT
@@ -40,7 +40,7 @@ wait_for() {   # wait_for <file> <pattern> <seconds>
 # Each of these leaves the new process id in $LAST.
 scheduler() { ./scheduler "$((BASE+$1))" FIFO -discovery-port "$((BASE+100+$1))" >>"$OUT/sched$1.log" 2>&1 &
               LAST=$!; PIDS+=("$LAST"); }
-worker()    { ./worker -cores 2 -ram 512 -discovery-port "$((BASE+100+$1))" >>"$OUT/worker$1$2.log" 2>&1 &
+worker()    { env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 2 -ram 512 -discovery-port "$((BASE+100+$1))" >>"$OUT/worker$1$2.log" 2>&1 &
               LAST=$!; PIDS+=("$LAST"); }
 client()    { ( sleep 1; echo "submit $BIN/spin -cores 1 -ram 100 -time 120 -prio 2"; sleep "$2" ) \
                   | ./client -user hb -discovery-port "$((BASE+100+$1))" >"$OUT/client$1.log" 2>&1 &
@@ -75,7 +75,7 @@ kill -STOP "$S"
 wait_for "$OUT/worker2a.log" "No word from the scheduler" 12
 check "the worker noticed the silence"        "$OUT/worker2a.log" "No word from the scheduler for 6 s"
 check "and killed its job"                    "$OUT/worker2a.log" "Killed 1 running job"
-if pgrep -f "$BIN/spin" >/dev/null; then echo "FAIL the job process is still alive"; fail=1
+if pgrep -x spin >/dev/null; then echo "FAIL the job process is still alive"; fail=1
 else echo "ok   no job process left behind"; fi
 kill -CONT "$S"
 wait_for "$OUT/sched2.log" "Worker 1002 connected" 25
@@ -91,7 +91,7 @@ for n in 1 2 3; do
     wait_for "$OUT/client3.log" "$pat" 10
     check "attempt $n started" "$OUT/client3.log" "$pat"
     kill -9 "$W"; wait "$W" 2>/dev/null
-    pkill -f "$BIN/spin" 2>/dev/null          # SIGKILL gave the worker no chance to clean up
+    pkill -x spin 2>/dev/null          # SIGKILL gave the worker no chance to clean up
 done
 wait_for "$OUT/client3.log" "FAILED_PERMANENT" 8
 check "after 3 attempts: FAILED_PERMANENT" "$OUT/client3.log" "Job 1 FAILED_PERMANENT after 3 attempts"

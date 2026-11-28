@@ -15,7 +15,7 @@ DPORT=$((PORT + 1000))
 OUT=$(mktemp -d)
 BIN=/tmp/osn_testbin
 PIDS=()
-stop_all() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; pkill -f "$BIN/chatter" 2>/dev/null; }
+stop_all() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; pkill -x chatter 2>/dev/null; }
 trap 'exec 3>&- 2>/dev/null; stop_all; rm -rf "$OUT"' EXIT
 
 mkdir -p "$BIN" && chmod 755 "$BIN" && cp tests/bin/chatter "$BIN/" && chmod 755 "$BIN/chatter"
@@ -27,10 +27,10 @@ sleep 0.4
 # (Workers started without this have stdin at /dev/null: end of input is NOT a drain request.)
 mkfifo "$OUT/admin.in"
 exec 3<>"$OUT/admin.in"
-./worker -cores 2 -ram 512 -discovery-port "$DPORT" <&3 >"$OUT/w1.log" 2>&1 &
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 2 -ram 512 -discovery-port "$DPORT" <&3 >"$OUT/w1.log" 2>&1 &
 W1=$!; PIDS+=($W1)
 sleep 0.7
-./worker -cores 2 -ram 512 -discovery-port "$DPORT" >"$OUT/w2.log" 2>&1 & W2=$!; PIDS+=($W2)
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 2 -ram 512 -discovery-port "$DPORT" >"$OUT/w2.log" 2>&1 & W2=$!; PIDS+=($W2)
 sleep 0.7
 
 ( sleep 0.5; echo "submit $BIN/chatter -cores 1 -ram 100 -time 30 -prio 2"   # job 1: ~4 s, lands on 1001
@@ -67,7 +67,7 @@ if grep -q "1001 .*\(ALIVE\|DRAINING\)" "$OUT/client.log"; then bad "nodes still
 kill -0 "$W2" 2>/dev/null && ok "the other worker (stdin at end of input) is still running" || bad "worker 1002 died"
 
 # Ctrl+C: a third worker, idle, drained with SIGINT
-./worker -cores 2 -ram 512 -discovery-port "$DPORT" >"$OUT/w3.log" 2>&1 & W3=$!; PIDS+=($W3)
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 2 -ram 512 -discovery-port "$DPORT" >"$OUT/w3.log" 2>&1 & W3=$!; PIDS+=($W3)
 sleep 1.5
 kill -INT "$W3"
 wait "$W3" 2>/dev/null; rc3=$?

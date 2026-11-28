@@ -24,7 +24,7 @@ check() {   # check <description> <file> <pattern>
 }
 
 # 1. worker, discovery only
-./worker -cores 1 -ram 256 -discovery-port "$UDP" >"$OUT/w1.log" 2>&1 &
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 1 -ram 256 -discovery-port "$UDP" >"$OUT/w1.log" 2>&1 &
 sleep 1
 check "worker found the scheduler by UDP" "$OUT/w1.log" "Scheduler found at .*:$TCP"
 check "worker registered"                 "$OUT/scheduler.log" "Worker 1001 connected"
@@ -35,13 +35,13 @@ check "client found the scheduler by UDP" "$OUT/c1.log" "Scheduler found at .*:$
 check "client logged in"                  "$OUT/scheduler.log" "Client 'disc' connected"
 
 # 3. wrong discovery port, fallback given: takes the full 3 x 2 s
-./worker 127.0.0.1 "$TCP" -cores 1 -ram 256 -discovery-port "$((UDP+1))" >"$OUT/w2.log" 2>&1 &
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker 127.0.0.1 "$TCP" -cores 1 -ram 256 -discovery-port "$((UDP+1))" >"$OUT/w2.log" 2>&1 &
 sleep 8
 check "fallback used after discovery failed" "$OUT/w2.log" "No discovery reply, using fallback 127.0.0.1:$TCP"
 check "fallback worker registered"           "$OUT/scheduler.log" "Worker 1002 connected"
 
 # 4. wrong discovery port, no fallback: error and exit
-timeout 15 ./worker -cores 1 -ram 256 -discovery-port "$((UDP+1))" >"$OUT/w3.log" 2>&1
+timeout 15 env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 1 -ram 256 -discovery-port "$((UDP+1))" >"$OUT/w3.log" 2>&1
 rc=$?
 check "no reply and no fallback is reported" "$OUT/w3.log" "no discovery reply and no fallback"
 if [ "$rc" = 1 ]; then echo "ok   ...and the worker exits with status 1"; else echo "FAIL exit status was $rc"; fail=1; fi

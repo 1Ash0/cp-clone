@@ -20,7 +20,7 @@ run() {
     ./scheduler "$2" "$1" -discovery-port "$(($2 + 1000))" >"$OUT/scheduler.log" 2>&1 &
     local sched=$!
     sleep 0.3
-    ./worker 127.0.0.1 "$2" -cores 1 -ram 512 -discovery-port "$(($2 + 1000))" >"$OUT/worker.log" 2>&1 &
+    env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker 127.0.0.1 "$2" -cores 1 -ram 512 -discovery-port "$(($2 + 1000))" >"$OUT/worker.log" 2>&1 &
     local worker=$!
     sleep 0.5
 

@@ -12,14 +12,14 @@ DPORT=$((PORT + 1000))
 OUT=$(mktemp -d)
 BIN=/tmp/osn_testbin
 PIDS=()
-stop_all() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; pkill -f "$BIN/leak" 2>/dev/null; }
+stop_all() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; pkill -x leak 2>/dev/null; }
 trap 'stop_all; rm -rf "$OUT"' EXIT
 
 mkdir -p "$BIN" && chmod 755 "$BIN" && cp tests/bin/leak "$BIN/" && chmod 755 "$BIN/leak"
 
 ./scheduler "$PORT" FIFO -discovery-port "$DPORT" >"$OUT/scheduler.log" 2>&1 & PIDS+=($!)
 sleep 0.4
-./worker -cores 1 -ram 1024 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 & PIDS+=($!)
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 1 -ram 1024 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 & PIDS+=($!)
 sleep 1
 
 ( echo "submit $BIN/leak -cores 1 -ram 800 -time 9 -prio 2"

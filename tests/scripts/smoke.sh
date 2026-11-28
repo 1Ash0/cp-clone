@@ -12,7 +12,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
 
 ./scheduler "$PORT" FIFO -discovery-port "$DPORT" >"$OUT/scheduler.log" 2>&1 &
 sleep 0.3
-./worker 127.0.0.1 "$PORT" -cores 2 -ram 512 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 &
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker 127.0.0.1 "$PORT" -cores 2 -ram 512 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 &
 sleep 0.3
 
 # The scheduling pass runs once a second, so give the jobs a few seconds.

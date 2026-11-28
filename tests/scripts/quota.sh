@@ -14,14 +14,14 @@ DPORT=$((PORT + 1000))
 OUT=$(mktemp -d)
 BIN=/tmp/osn_testbin
 PIDS=()
-stop_all() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; pkill -f "$BIN/spin" 2>/dev/null; }
+stop_all() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; pkill -x spin 2>/dev/null; }
 trap 'stop_all; rm -rf "$OUT"' EXIT
 
 mkdir -p "$BIN" && chmod 755 "$BIN" && cp tests/bin/spin "$BIN/" && chmod 755 "$BIN/spin"
 
 ./scheduler "$PORT" FIFO -discovery-port "$DPORT" >"$OUT/scheduler.log" 2>&1 & PIDS+=($!)
 sleep 0.4
-./worker -cores 4 -ram 1024 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 & PIDS+=($!)
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 4 -ram 1024 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 & PIDS+=($!)
 sleep 1
 
 ( sleep 0.3; echo "submit $BIN/spin -cores 3 -ram 100 -time 5 -prio 2"   # job 1: mdot, takes 3 of 4 cores

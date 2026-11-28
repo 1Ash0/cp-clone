@@ -30,7 +30,7 @@ wait_for() {   # wait_for <file> <pattern> <seconds>
 
 start_scheduler
 sleep 0.4
-./worker -cores 2 -ram 512 -discovery-port "$UDP" >"$OUT/worker.log" 2>&1 &
+env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker -cores 2 -ram 512 -discovery-port "$UDP" >"$OUT/worker.log" 2>&1 &
 ( sleep 1
   echo "submit $BIN/spin -cores 1 -ram 100 -time 60 -prio 2"   # runs until the scheduler vanishes
   sleep 25

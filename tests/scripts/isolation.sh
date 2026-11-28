@@ -26,7 +26,7 @@ else ROOT=0; echo "note: not root, privilege checks will be skipped"; fi
 
 ./scheduler "$PORT" FIFO -discovery-port "$DPORT" >"$OUT/scheduler.log" 2>&1 &
 sleep 0.3
-$SUDO ./worker 127.0.0.1 "$PORT" -cores 8 -ram 4096 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 &
+$SUDO env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker 127.0.0.1 "$PORT" -cores 8 -ram 4096 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 &
 sleep 0.5
 
 J="-cores 1 -ram 512 -time 2 -prio 2"
