@@ -21,6 +21,17 @@ typedef struct {
 
 typedef struct { uint32_t cores, ram_mb, gpus; } worker_caps_t;
 
+/* Exit code of a forked child that could not finish setting up the job
+   (directory, privilege drop, limits). The reason is in the job's output. */
+#define SETUP_FAILED_EXIT 126
+
+/* Who jobs run as. drop == false means "not root": no user switch possible. */
+typedef struct {
+    bool  drop;
+    uid_t uid;
+    gid_t gid;
+} job_user_t;
+
 /* One job the worker has forked and not yet reaped. */
 typedef struct {
     uint32_t job_id;
@@ -32,6 +43,7 @@ typedef struct {
 typedef struct {
     int            fd;       /* connection to the scheduler */
     char           tag[32];  /* "WORKER 1001", for log lines */
+    job_user_t     user;
     running_job_t *jobs;
     size_t         njobs, cjobs;
 } worker_ctx_t;
@@ -44,8 +56,15 @@ void clamp_caps(worker_cfg_t *cfg);
    0 ok, -1 I/O error or EOF, -2 scheduler rejected / malformed reply */
 int worker_register(int fd, const worker_caps_t *caps, uint32_t *worker_id);
 
+/* isolate.c: keeping a job away from the rest of the machine. */
+int  isolation_init(job_user_t *u);   /* warns if not root, looks up "nobody"; -1 on error */
+/* Runs in the forked child, before exec: job dir, output.log, drop to nobody,
+   rlimits. On failure it writes the reason to output.log and exits with
+   SETUP_FAILED_EXIT. */
+void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb);
+
 /* run.c: starting jobs and reporting how they ended. */
-void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id);
+void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);
 void ctx_free(worker_ctx_t *w);
 void job_start(worker_ctx_t *w, const assign_job_t *a);  /* fork + exec, sends JOB_STARTED */
 void jobs_reap(worker_ctx_t *w);                         /* finished children -> JOB_RESULT */

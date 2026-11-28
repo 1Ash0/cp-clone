@@ -1,19 +1,18 @@
 #include "worker.h"
 #include "log.h"
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id)
+void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user)
 {
     memset(w, 0, sizeof *w);
     w->fd = fd;
+    w->user = *user;
     snprintf(w->tag, sizeof w->tag, "WORKER %u", worker_id);
 }
 
@@ -51,19 +50,11 @@ static void send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt,
     send_msg(w->fd, MSG_JOB_RESULT, 0, &r, sizeof r);   /* a dead socket shows up in the loop */
 }
 
-/* Runs in the forked child only: job directory, output file, exec. Never returns.
-   (Isolation: chdir, setuid, rlimits: comes in the next step.) */
-static void child_exec(uint32_t job_id, const char *command)
+/* Runs in the forked child only. Never returns. */
+static void child_exec(const job_user_t *user, uint32_t job_id, const char *command,
+                       uint32_t time_sec, uint32_t ram_mb)
 {
-    char dir[64], path[96];
-    snprintf(dir, sizeof dir, JOB_DIR_FMT, job_id);
-    mkdir(dir, 0755);                                   /* already there is fine */
-    snprintf(path, sizeof path, "%s/%s", dir, JOB_LOG_NAME);
-
-    int out = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (out < 0 || dup2(out, STDOUT_FILENO) < 0 || dup2(out, STDERR_FILENO) < 0)
-        _exit(126);
-    close(out);
+    isolate_child(user, job_id, time_sec, ram_mb);
 
     signal(SIGPIPE, SIG_DFL);                           /* we ignore it, the job should not */
     char *argv[] = { (char *)command, NULL };
@@ -75,6 +66,7 @@ static void child_exec(uint32_t job_id, const char *command)
 void job_start(worker_ctx_t *w, const assign_job_t *a)
 {
     uint32_t id = ntohl(a->job_id);
+    uint32_t secs = ntohl(a->time_sec), ram = ntohl(a->ram_mb);
     char command[MAX_PATH_LEN];
     memcpy(command, a->command, sizeof command);
     command[sizeof command - 1] = '\0';
@@ -97,7 +89,7 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
         return;
     }
     if (pid == 0)
-        child_exec(id, command);
+        child_exec(&w->user, id, command, secs, ram);
 
     w->jobs[w->njobs++] = (running_job_t){ .job_id = id, .attempt = a->attempt, .pid = pid };
     log_line(w->tag, "Job %u started: '%s' (pid %d)", id, command, (int)pid);

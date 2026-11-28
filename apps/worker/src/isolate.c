@@ -1,0 +1,78 @@
+#include "worker.h"
+#include "log.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int isolation_init(job_user_t *u)
+{
+    memset(u, 0, sizeof *u);
+    if (geteuid() != 0) {
+        log_line("WORKER", "WARNING: not running as root. Jobs run as the current user, "
+                           "without a user switch or a process limit. Use sudo for full isolation.");
+        return 0;
+    }
+    struct passwd *pw = getpwnam(JOB_USER);
+    if (!pw) {
+        log_line("WORKER", "ERROR: user '%s' not found, cannot isolate jobs", JOB_USER);
+        return -1;
+    }
+    u->drop = true;
+    u->uid  = pw->pw_uid;
+    u->gid  = pw->pw_gid;
+    return 0;
+}
+
+/* Setup failed after output.log became stderr: say why, then leave. */
+static void die(const char *what)
+{
+    dprintf(STDERR_FILENO, "job setup failed: %s: %s\n", what, strerror(errno));
+    _exit(SETUP_FAILED_EXIT);
+}
+
+void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb)
+{
+    char dir[64];
+    snprintf(dir, sizeof dir, JOB_DIR_FMT, job_id);
+
+    /* 1. The job's own directory. We go through a directory fd, not the path:
+          O_NOFOLLOW stops a symlink planted at /tmp/osn_job_N from sending
+          our chown somewhere else. Nothing can be reported yet (stderr is
+          not redirected), so these failures just exit. */
+    mkdir(dir, 0755);                                   /* already there is fine */
+    int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dfd < 0) _exit(SETUP_FAILED_EXIT);
+    if (u->drop && fchown(dfd, u->uid, u->gid) < 0) _exit(SETUP_FAILED_EXIT);
+    if (fchdir(dfd) < 0) _exit(SETUP_FAILED_EXIT);
+    close(dfd);
+
+    /* 2. stdout and stderr go to output.log. Done while we are still allowed
+          to write anywhere, so every later failure can land in the log. */
+    int out = open(JOB_LOG_NAME, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    if (out < 0) _exit(SETUP_FAILED_EXIT);
+    if (u->drop && fchown(out, u->uid, u->gid) < 0) _exit(SETUP_FAILED_EXIT);
+    if (dup2(out, STDOUT_FILENO) < 0 || dup2(out, STDERR_FILENO) < 0) _exit(SETUP_FAILED_EXIT);
+    close(out);
+
+    /* 3. Drop root: groups first, then gid, then uid (after setuid we can no
+          longer change the other two). Every call is checked, and we make
+          sure root cannot be taken back. */
+    if (u->drop) {
+        if (setgroups(0, NULL) < 0) die("setgroups");
+        if (setgid(u->gid) < 0)     die("setgid");
+        if (setuid(u->uid) < 0)     die("setuid");
+        if (setuid(0) == 0) {
+            dprintf(STDERR_FILENO, "job setup failed: could become root again\n");
+            _exit(SETUP_FAILED_EXIT);
+        }
+    }
+
+    (void)time_sec;   /* the limits arrive in the next commit */
+    (void)ram_mb;
+}

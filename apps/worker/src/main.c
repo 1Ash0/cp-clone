@@ -22,6 +22,9 @@ int main(int argc, char **argv)
     if (parse_args(argc, argv, &cfg) < 0) return 2;
     clamp_caps(&cfg);
 
+    job_user_t user;
+    if (isolation_init(&user) < 0) return 1;     /* also prints the not-root warning */
+
     /* TODO(discovery): try UDP first; fallback is the only path for now */
     if (!cfg.have_fallback) {
         log_line("WORKER", "ERROR: no scheduler address given and discovery is not implemented yet");
@@ -55,7 +58,7 @@ int main(int argc, char **argv)
              wid, caps.cores, caps.ram_mb, caps.gpus);
 
     worker_ctx_t ctx;
-    ctx_init(&ctx, fd, wid);
+    ctx_init(&ctx, fd, wid, &user);
     worker_loop(&ctx);                   /* returns when the scheduler goes away */
     ctx_free(&ctx);
     close(fd);
