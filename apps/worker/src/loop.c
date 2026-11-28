@@ -21,8 +21,9 @@ static int on_message(worker_ctx_t *w)
     return 0;
 }
 
-/* The poll timeout doubles as the reaping tick: children are checked at
-   least every OUTPUT_POLL_MS, whether or not the scheduler said anything. */
+/* The poll timeout doubles as the job tick: time limits, fresh output and
+   finished children are looked at at least every OUTPUT_POLL_MS, whether
+   or not the scheduler said anything. */
 void worker_loop(worker_ctx_t *w)
 {
     struct pollfd pf = { .fd = w->fd, .events = POLLIN };
@@ -31,6 +32,7 @@ void worker_loop(worker_ctx_t *w)
         int n = poll(&pf, 1, OUTPUT_POLL_MS);
         if (n > 0 && on_message(w) < 0)
             break;
+        jobs_tick(w);
         jobs_reap(w);
     }
     log_line(w->tag, "Scheduler connection closed. Exiting.");

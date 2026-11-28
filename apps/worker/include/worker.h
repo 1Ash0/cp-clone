@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <time.h>
 #include "protocol_defs.h"
 
 #define REGISTER_REQ_ID        1u
@@ -37,6 +38,10 @@ typedef struct {
     uint32_t job_id;
     uint8_t  attempt;
     pid_t    pid;
+    time_t   deadline;   /* wall-clock moment we kill it */
+    uint32_t time_sec;   /* the limit itself, for messages */
+    bool     timed_out;  /* we already sent the SIGKILL */
+    off_t    sent;       /* bytes of output.log already forwarded */
 } running_job_t;
 
 /* Everything the worker's main loop needs, passed around instead of globals. */
@@ -63,10 +68,15 @@ int  isolation_init(job_user_t *u);   /* warns if not root, looks up "nobody"; -
    SETUP_FAILED_EXIT. */
 void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb);
 
+/* output.c: what the job wrote, and its leftovers. */
+void job_output_flush(worker_ctx_t *w, running_job_t *j, int max_chunks); /* new output.log bytes -> JOB_OUTPUT */
+void job_dir_remove(uint32_t job_id);                                      /* rm -rf the job's directory */
+
 /* run.c: starting jobs and reporting how they ended. */
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);
 void ctx_free(worker_ctx_t *w);
 void job_start(worker_ctx_t *w, const assign_job_t *a);  /* fork + exec, sends JOB_STARTED */
+void jobs_tick(worker_ctx_t *w);                         /* kill overdue jobs, forward new output */
 void jobs_reap(worker_ctx_t *w);                         /* finished children -> JOB_RESULT */
 
 /* loop.c: poll the scheduler socket and reap children until the scheduler goes away. */

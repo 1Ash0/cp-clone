@@ -189,6 +189,19 @@ int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return 0;
 }
 
+/* Output chunks are accepted and dropped for now. The per-job ring buffer
+ * that `logs` reads from arrives with the streaming step. */
+int handle_job_output(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                      const uint8_t *payload, time_t now)
+{
+    (void)s;
+    (void)payload;
+    (void)now;
+    if (c->role != ROLE_WORKER || hdr->length < sizeof(output_hdr_t))
+        return -1;
+    return 0;
+}
+
 int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                       const uint8_t *payload, time_t now)
 {

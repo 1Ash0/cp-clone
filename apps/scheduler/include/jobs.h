@@ -16,6 +16,8 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 /* worker -> scheduler */
 int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                        const uint8_t *payload, time_t now);
+int handle_job_output(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                      const uint8_t *payload, time_t now);
 int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                       const uint8_t *payload, time_t now);
 

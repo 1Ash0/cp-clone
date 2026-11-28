@@ -8,6 +8,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#define TICK_MAX_CHUNKS   16          /* output forwarded per job per tick */
+#define FINAL_MAX_CHUNKS  (1 << 30)   /* once the job is over: send everything */
+
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user)
 {
     memset(w, 0, sizeof *w);
@@ -54,6 +57,7 @@ static void send_result(worker_ctx_t *w, uint32_t job_id, uint8_t attempt,
 static void child_exec(const job_user_t *user, uint32_t job_id, const char *command,
                        uint32_t time_sec, uint32_t ram_mb)
 {
+    setpgid(0, 0);                                      /* own process group: one kill reaches the whole job */
     isolate_child(user, job_id, time_sec, ram_mb);
 
     signal(SIGPIPE, SIG_DFL);                           /* we ignore it, the job should not */
@@ -90,12 +94,31 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
     }
     if (pid == 0)
         child_exec(&w->user, id, command, secs, ram);
+    setpgid(pid, pid);                                  /* child does it too; whoever is first wins */
 
-    w->jobs[w->njobs++] = (running_job_t){ .job_id = id, .attempt = a->attempt, .pid = pid };
-    log_line(w->tag, "Job %u started: '%s' (pid %d)", id, command, (int)pid);
+    w->jobs[w->njobs++] = (running_job_t){
+        .job_id = id, .attempt = a->attempt, .pid = pid,
+        .deadline = time(NULL) + secs, .time_sec = secs,
+    };
+    log_line(w->tag, "Job %u started: '%s' (pid %d, limit %us)", id, command, (int)pid, secs);
 
     job_started_t st = { .job_id = a->job_id, .attempt = a->attempt, .pid = htonl((uint32_t)pid) };
     send_msg(w->fd, MSG_JOB_STARTED, 0, &st, sizeof st);
+}
+
+/* Called every tick: enforce the wall-clock limit, forward fresh output. */
+void jobs_tick(worker_ctx_t *w)
+{
+    time_t now = time(NULL);
+    for (size_t i = 0; i < w->njobs; i++) {
+        running_job_t *j = &w->jobs[i];
+        if (!j->timed_out && now >= j->deadline) {
+            log_line(w->tag, "Job %u reached its %us time limit, killing it", j->job_id, j->time_sec);
+            j->timed_out = true;
+            kill(-j->pid, SIGKILL);                     /* the whole group, not just the first process */
+        }
+        job_output_flush(w, j, TICK_MAX_CHUNKS);
+    }
 }
 
 void jobs_reap(worker_ctx_t *w)
@@ -110,19 +133,31 @@ void jobs_reap(worker_ctx_t *w)
 
         char diag[MAX_REASON];
         int code = 0, sig = 0;
-        uint8_t outcome = JOB_FAILED;
+        uint8_t outcome = JOB_FAILED, reason = END_NORMAL;
 
         if (r < 0) {
             snprintf(diag, sizeof diag, "Lost track of the process: %s", strerror(errno));
+        } else if (rj.timed_out) {
+            reason = END_TIMEOUT;
+            snprintf(diag, sizeof diag, "Killed: exceeded the %us time limit", rj.time_sec);
         } else if (WIFEXITED(status)) {
             code = WEXITSTATUS(status);
             outcome = code == 0 ? JOB_COMPLETED : JOB_FAILED;
-            snprintf(diag, sizeof diag, "Exited with code %d", code);
+            if (code == SETUP_FAILED_EXIT) {
+                reason = END_START_FAILED;
+                snprintf(diag, sizeof diag, "Job setup failed (see output)");
+            } else {
+                snprintf(diag, sizeof diag, "Exited with code %d", code);
+            }
         } else {
             sig = WTERMSIG(status);
             snprintf(diag, sizeof diag, "Killed by signal %d (%s)", sig, strsignal(sig));
         }
         log_line(w->tag, "Job %u finished: %s", rj.job_id, diag);
-        send_result(w, rj.job_id, rj.attempt, outcome, END_NORMAL, code, sig, diag);
+
+        kill(-rj.pid, SIGKILL);                         /* nothing the job started may outlive it */
+        job_output_flush(w, &rj, FINAL_MAX_CHUNKS);     /* output first, then the verdict */
+        send_result(w, rj.job_id, rj.attempt, outcome, reason, code, sig, diag);
+        job_dir_remove(rj.job_id);
     }
 }
