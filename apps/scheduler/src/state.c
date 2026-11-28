@@ -78,6 +78,7 @@ void job_init(job_t *j, uint32_t id, job_state_t initial, time_t now)
     j->state = initial == JOB_WAITING ? JOB_WAITING : JOB_QUEUED;
     j->state_since = now;
     j->submitted_at = now;
+    ring_init(&j->log, LOG_BUFFER_BYTES);
 }
 
 void job_free(job_t *j)
@@ -85,6 +86,7 @@ void job_free(job_t *j)
     free(j->deps);
     j->deps = NULL;
     j->n_deps = 0;
+    ring_free(&j->log);
 }
 
 int job_set_state(job_t *j, job_state_t to, time_t now)

@@ -238,16 +238,26 @@ int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return 0;
 }
 
-/* Output chunks are accepted and dropped for now. The per-job ring buffer
- * that `logs` reads from arrives with the streaming step. */
+/* A piece of a job's output from its worker. It goes into the job's ring buffer, so
+ * `logs` can show it later. Output of an older attempt, or from a worker that does
+ * not have the job, is ignored. */
 int handle_job_output(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                       const uint8_t *payload, time_t now)
 {
-    (void)s;
-    (void)payload;
     (void)now;
-    if (c->role != ROLE_WORKER || hdr->length < sizeof(output_hdr_t))
+    output_hdr_t oh;
+    if (c->role != ROLE_WORKER || hdr->length < sizeof oh)
         return -1;
+    memcpy(&oh, payload, sizeof oh);
+
+    job_t *j = sched_find_job(s, ntohl(oh.job_id));
+    if (!j || j->worker_id != c->worker_id || j->attempt != oh.attempt)
+        return 0;
+
+    const uint8_t *bytes = payload + sizeof oh;
+    size_t n = hdr->length - sizeof oh;
+    if (ring_append(&j->log, bytes, n) < 0)
+        log_line(SCHED_LOG_TAG, "Out of memory keeping Job %u's output", j->id);
     return 0;
 }
 

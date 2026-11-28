@@ -130,6 +130,7 @@ static void assign(job_t *j, worker_t *w, const choice_t *choice, time_t now)
     if (job_set_state(j, JOB_RUNNING, now) < 0)
         return;
     j->attempt++;
+    ring_clear(&j->log); /* every attempt starts its own log */
     j->worker_id = w->id;
     w->cores_free -= j->cores;
     w->ram_free_mb -= j->ram_mb;

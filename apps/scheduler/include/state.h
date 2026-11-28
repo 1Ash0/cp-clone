@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include "protocol_defs.h"
+#include "ringbuf.h"
 
 #define SCHED_LOG_TAG "SCHEDULER"
 
@@ -74,6 +75,8 @@ typedef struct job
     /* what the job uses: live from heartbeats while it runs, final once it is over */
     uint32_t ram_used_mb, peak_ram_mb;
     uint64_t page_faults, cpu_time_ms;
+
+    ringbuf_t log; /* the newest LOG_BUFFER_BYTES of its output, for `logs` */
 
     uint32_t *deps; /* expanded dependency ids (heap), NULL if none */
     uint32_t n_deps;
