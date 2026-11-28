@@ -86,6 +86,7 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
         return;
     }
 
+    log_line(w->tag, "Job %u ASSIGNED, forking...", id);
     pid_t pid = fork();
     if (pid < 0) {
         log_line(w->tag, "Job %u: fork failed: %s", id, strerror(errno));

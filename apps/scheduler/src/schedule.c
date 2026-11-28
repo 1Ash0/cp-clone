@@ -17,17 +17,25 @@ static bool fits(const worker_t *w, const job_t *j)
            w->gpu_free >= j->gpu;
 }
 
-/* First worker that fits. The load-aware tie-break comes in step 9. */
-static worker_t *pick_worker(sched_t *s, const job_t *j)
+/* First worker that fits; *qualified is how many did, so the log can say why
+ * this one. The load-aware tie-break comes in step 9. */
+static worker_t *pick_worker(sched_t *s, const job_t *j, size_t *qualified)
 {
+    worker_t *first = NULL;
+    *qualified = 0;
     for (size_t i = 0; i < s->nworkers; i++)
-        if (fits(s->workers[i], j))
-            return s->workers[i];
-    return NULL;
+    {
+        if (!fits(s->workers[i], j))
+            continue;
+        if (!first)
+            first = s->workers[i];
+        (*qualified)++;
+    }
+    return first;
 }
 
 /* Reserve the worker's resources, mark the job RUNNING, tell the worker. */
-static void assign(job_t *j, worker_t *w, time_t now)
+static void assign(job_t *j, worker_t *w, size_t qualified, time_t now)
 {
     if (job_set_state(j, JOB_RUNNING, now) < 0)
         return;
@@ -50,8 +58,12 @@ static void assign(job_t *j, worker_t *w, time_t now)
     snprintf(a.owner, sizeof a.owner, "%s", j->owner);
     a.binary_mode = BIN_PATH_COMMAND; /* file transfer comes with caching */
 
-    log_line(SCHED_LOG_TAG, "Job %u -> worker %u (%u cores, %uMB free after)",
-             j->id, w->id, w->cores_free, w->ram_free_mb);
+    if (qualified == 1)
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (the only worker with enough free cores, RAM and GPU)",
+                 j->id, w->id);
+    else
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (first of %zu qualifying workers)",
+                 j->id, w->id, qualified);
     conn_send(w->conn, MSG_ASSIGN_JOB, 0, &a, sizeof a);
 }
 
@@ -122,10 +134,11 @@ void sched_pass(sched_t *s, time_t now)
 
         /* (the preempted-job hold and the user quota checks go here) */
 
-        worker_t *w = pick_worker(s, j);
+        size_t qualified;
+        worker_t *w = pick_worker(s, j, &qualified);
         if (w)
         {
-            assign(j, w, now);
+            assign(j, w, qualified, now);
             continue;
         }
 

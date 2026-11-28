@@ -82,7 +82,7 @@ bool job_transition_valid(job_state_t from, job_state_t to);
 void worker_init(worker_t *w, uint32_t id, uint32_t cores, uint32_t ram_mb,
                  uint32_t gpu, time_t now);
 
-/* Validate, apply, log "[SCHEDULER] Worker 1001: ALIVE -> SUSPECTED".
+/* Validate, apply, log "[SCHEDULER] Worker 1001 ALIVE -> SUSPECTED".
  * Returns 0 on success. An invalid transition is logged, leaves the state
  * untouched and returns -1. */
 int worker_set_state(worker_t *w, worker_state_t to, time_t now);

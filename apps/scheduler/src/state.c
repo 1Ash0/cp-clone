@@ -64,7 +64,7 @@ int worker_set_state(worker_t *w, worker_state_t to, time_t now)
                  w->id, worker_state_str(w->state), worker_state_str(to));
         return -1;
     }
-    log_line(SCHED_LOG_TAG, "Worker %u: %s -> %s",
+    log_line(SCHED_LOG_TAG, "Worker %u %s -> %s",
              w->id, worker_state_str(w->state), worker_state_str(to));
     w->state = to;
     w->state_since = now;
@@ -95,7 +95,7 @@ int job_set_state(job_t *j, job_state_t to, time_t now)
                  j->id, job_state_str(j->state), job_state_str(to));
         return -1;
     }
-    log_line(SCHED_LOG_TAG, "Job %u: %s -> %s",
+    log_line(SCHED_LOG_TAG, "Job %u %s -> %s",
              j->id, job_state_str(j->state), job_state_str(to));
     j->state = to;
     j->state_since = now;
