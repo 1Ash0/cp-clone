@@ -41,6 +41,8 @@ typedef struct {
     time_t   deadline;   /* wall-clock moment we kill it */
     uint32_t time_sec;   /* the limit itself, for messages */
     bool     timed_out;  /* we already sent the SIGKILL */
+    uint32_t ram_mb;     /* the job's -ram limit */
+    bool     over_memory;/* macOS only: killed for using more resident memory than ram_mb */
     off_t    sent;       /* bytes of output.log already forwarded */
 } running_job_t;
 

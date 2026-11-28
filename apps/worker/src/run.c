@@ -7,6 +7,9 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 
 #define TICK_MAX_CHUNKS   16          /* output forwarded per job per tick */
 #define FINAL_MAX_CHUNKS  (1 << 30)   /* once the job is over: send everything */
@@ -99,7 +102,7 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
 
     w->jobs[w->njobs++] = (running_job_t){
         .job_id = id, .attempt = a->attempt, .pid = pid,
-        .deadline = time(NULL) + secs, .time_sec = secs,
+        .deadline = time(NULL) + secs, .time_sec = secs, .ram_mb = ram,
     };
     log_line(w->tag, "Job %u started: '%s' (pid %d, limit %us)", id, command, (int)pid, secs);
 
@@ -107,7 +110,20 @@ void job_start(worker_ctx_t *w, const assign_job_t *a)
     send_msg(w->fd, MSG_JOB_STARTED, 0, &st, sizeof st);
 }
 
-/* Called every tick: enforce the wall-clock limit, forward fresh output. */
+#ifdef __APPLE__
+/* macOS ignores RLIMIT_AS, so -ram is enforced by watching how much memory the
+   job really holds. 0 if the process cannot be read (it is probably gone). */
+static uint64_t resident_bytes(pid_t pid)
+{
+    struct proc_taskinfo ti;
+    if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, sizeof ti) != (int)sizeof ti)
+        return 0;
+    return ti.pti_resident_size;
+}
+#endif
+
+/* Called every tick: enforce the wall-clock limit (and, on macOS, the memory
+   limit), forward fresh output. */
 void jobs_tick(worker_ctx_t *w)
 {
     time_t now = time(NULL);
@@ -118,6 +134,13 @@ void jobs_tick(worker_ctx_t *w)
             j->timed_out = true;
             kill(-j->pid, SIGKILL);                     /* the whole group, not just the first process */
         }
+#ifdef __APPLE__
+        if (!j->timed_out && !j->over_memory && resident_bytes(j->pid) > ((uint64_t)j->ram_mb << 20)) {
+            log_line(w->tag, "Job %u is using more than its %uMB, killing it", j->job_id, j->ram_mb);
+            j->over_memory = true;
+            kill(-j->pid, SIGKILL);
+        }
+#endif
         job_output_flush(w, j, TICK_MAX_CHUNKS);
     }
 }
@@ -158,6 +181,9 @@ void jobs_reap(worker_ctx_t *w)
         } else if (rj.timed_out) {
             reason = END_TIMEOUT;
             snprintf(diag, sizeof diag, "Wall-clock timeout exceeded (%us limit)", rj.time_sec);
+        } else if (rj.over_memory) {
+            reason = END_MEMORY;
+            snprintf(diag, sizeof diag, "Memory limit exceeded (%uMB limit)", rj.ram_mb);
         } else if (WIFEXITED(status)) {
             code = WEXITSTATUS(status);
             outcome = code == 0 ? JOB_COMPLETED : JOB_FAILED;
