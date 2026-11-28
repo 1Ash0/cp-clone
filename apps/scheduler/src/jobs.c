@@ -249,6 +249,15 @@ int handle_job_output(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return 0;
 }
 
+/* The worker's final totals for a job that is over: exact, so they replace the live ones. */
+static void record_final_figures(job_t *j, const job_result_t *m)
+{
+    j->peak_ram_mb = ntohl(m->peak_ram_mb);
+    j->ram_used_mb = j->peak_ram_mb;
+    j->page_faults = unpack64(m->page_faults);
+    j->cpu_time_ms = unpack64(m->cpu_time_ms);
+}
+
 int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                       const uint8_t *payload, time_t now)
 {
@@ -268,10 +277,11 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     }
     /* The last word of a job we cancelled: its resources were returned when the
      * cancel was sent, so there is nothing left to do. */
-    const job_t *gone = sched_find_job(s, ntohl(m.job_id));
+    job_t *gone = sched_find_job(s, ntohl(m.job_id));
     if (gone && gone->state == JOB_CANCELLED && gone->worker_id == c->worker_id)
     {
         log_line(SCHED_LOG_TAG, "Worker %u confirmed Job %u is stopped", c->worker_id, gone->id);
+        record_final_figures(gone, &m); /* what it used before it was stopped */
         return 0;
     }
     job_t *j = running_job_of(s, c, ntohl(m.job_id), m.attempt);
@@ -286,6 +296,7 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         sched_release_resources(w, j);
 
     bool ok = m.outcome == JOB_COMPLETED;
+    record_final_figures(j, &m);
     job_set_state(j, ok ? JOB_COMPLETED : JOB_FAILED, now);
     if (!ok)
     {

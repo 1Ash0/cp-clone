@@ -71,6 +71,10 @@ typedef struct job
 
     char reason[MAX_REASON]; /* why it failed, empty otherwise (shown by status) */
 
+    /* what the job uses: live from heartbeats while it runs, final once it is over */
+    uint32_t ram_used_mb, peak_ram_mb;
+    uint64_t page_faults, cpu_time_ms;
+
     uint32_t *deps; /* expanded dependency ids (heap), NULL if none */
     uint32_t n_deps;
 } job_t;

@@ -20,6 +20,24 @@ static void make_running(job_t *j, worker_t *w, uint8_t attempt)
     j->attempt = attempt;
 }
 
+/* A heartbeat carrying figures for `n` jobs. */
+static int heartbeat_with(worker_t *w, time_t now, const job_telemetry_t *jobs, size_t n)
+{
+    uint8_t buf[sizeof(heartbeat_t) + 8 * sizeof(job_telemetry_t)];
+    heartbeat_t hb = {.cpu_load_pct = 0, .running_jobs = htons((uint16_t)n), .n_jobs = htons((uint16_t)n)};
+    memcpy(buf, &hb, sizeof hb);
+    memcpy(buf + sizeof hb, jobs, n * sizeof *jobs);
+    msg_hdr_t hdr = {.type = MSG_HEARTBEAT, .req_id = 7, .length = (uint32_t)(sizeof hb + n * sizeof *jobs)};
+    return handle_heartbeat(&s, w->conn, &hdr, buf, now);
+}
+
+static job_telemetry_t figures(const job_t *j, uint32_t ram_mb, uint64_t faults, uint64_t cpu_ms)
+{
+    job_telemetry_t t = {.job_id = htonl(j->id), .page_faults = pack64(faults),
+                         .cpu_time_ms = pack64(cpu_ms), .ram_mb = htonl(ram_mb)};
+    return t;
+}
+
 static void test_ladder(void)
 {
     worker_t *w = add_worker(2, 512); /* last heartbeat: t = 0 */
@@ -177,9 +195,63 @@ static void test_rescue_ignores_full_queue(void)
     puts("ok  a rescued job is requeued even when the queue is full");
 }
 
+static void test_live_figures(void)
+{
+    worker_t *w1 = add_worker(4, 1024), *w2 = add_worker(4, 1024);
+    job_t *mine = add_job(1, 100), *theirs = add_job(1, 100);
+    make_running(mine, w1, 1);
+    make_running(theirs, w2, 1);
+
+    job_telemetry_t t = figures(mine, 45, 142, 2100);
+    CHECK(heartbeat_with(w1, 1, &t, 1) == 0);
+    CHECK(mine->ram_used_mb == 45 && mine->page_faults == 142 && mine->cpu_time_ms == 2100);
+    CHECK(mine->peak_ram_mb == 45);
+
+    t = figures(mine, 30, 200, 3000); /* memory went down: the peak stays */
+    CHECK(heartbeat_with(w1, 3, &t, 1) == 0);
+    CHECK(mine->ram_used_mb == 30 && mine->peak_ram_mb == 45 && mine->cpu_time_ms == 3000);
+
+    t = figures(theirs, 999, 1, 1); /* w1 claims a job that runs on w2: ignored */
+    CHECK(heartbeat_with(w1, 4, &t, 1) == 0);
+    CHECK(theirs->ram_used_mb == 0 && theirs->cpu_time_ms == 0);
+    puts("ok  heartbeat figures are stored per job, the peak is kept, strangers ignored");
+}
+
+static void test_heartbeat_length_is_checked(void)
+{
+    worker_t *w = add_worker(2, 512);
+    heartbeat_t hb = {.n_jobs = htons(3)}; /* claims 3 jobs, carries none */
+    msg_hdr_t hdr = {.type = MSG_HEARTBEAT, .length = sizeof hb};
+    CHECK(handle_heartbeat(&s, w->conn, &hdr, (const uint8_t *)&hb, 1) == -1);
+    puts("ok  a heartbeat whose length does not match its job count is refused");
+}
+
+static void test_final_figures(void)
+{
+    worker_t *w = add_worker(2, 512);
+    job_t *j = add_job(1, 100);
+    make_running(j, w, 1);
+    j->ram_used_mb = 10; /* a live figure, to be replaced by the exact one */
+
+    job_result_t res;
+    memset(&res, 0, sizeof res);
+    res.job_id = htonl(j->id);
+    res.attempt = 1;
+    res.outcome = JOB_COMPLETED;
+    res.peak_ram_mb = htonl(123);
+    res.page_faults = pack64(777);
+    res.cpu_time_ms = pack64(4200);
+    msg_hdr_t hdr = {.type = MSG_JOB_RESULT, .length = sizeof res};
+    CHECK(handle_job_result(&s, w->conn, &hdr, (const uint8_t *)&res, 5) == 0);
+
+    CHECK(j->state == JOB_COMPLETED);
+    CHECK(j->peak_ram_mb == 123 && j->ram_used_mb == 123 && j->page_faults == 777 && j->cpu_time_ms == 4200);
+    puts("ok  a job's final report replaces the live figures with the exact ones");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_ladder, test_heartbeat_revives, test_suspected_gets_no_jobs,
+    void (*tests[])(void) = {test_live_figures, test_heartbeat_length_is_checked, test_final_figures, test_ladder, test_heartbeat_revives, test_suspected_gets_no_jobs,
                              test_owners_are_warned, test_rescue_and_retry, test_retry_limit,
                              test_only_its_running_jobs, test_rescue_ignores_full_queue};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)

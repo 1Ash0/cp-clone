@@ -32,6 +32,25 @@ static void warn_owners(sched_t *s, const worker_t *w, event_kind_t kind, const 
     }
 }
 
+/* What the worker's running jobs use right now. A figure for a job that is not
+ * running on this worker (finished a moment ago, or never ours) is ignored. */
+static void record_telemetry(sched_t *s, const worker_t *w, const uint8_t *entries, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+    {
+        job_telemetry_t t;
+        memcpy(&t, entries + i * sizeof t, sizeof t); /* the array is packed and unaligned */
+        job_t *j = sched_find_job(s, ntohl(t.job_id));
+        if (!j || !runs_on(j, w))
+            continue;
+        j->ram_used_mb = ntohl(t.ram_mb);
+        if (j->ram_used_mb > j->peak_ram_mb)
+            j->peak_ram_mb = j->ram_used_mb;
+        j->page_faults = unpack64(t.page_faults);
+        j->cpu_time_ms = unpack64(t.cpu_time_ms);
+    }
+}
+
 int handle_heartbeat(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                      const uint8_t *payload, time_t now)
 {
@@ -55,6 +74,7 @@ int handle_heartbeat(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     w->last_heartbeat = now;
     w->missed_heartbeats = 0;
     w->cpu_load_pct = hb.cpu_load_pct;
+    record_telemetry(s, w, payload + sizeof hb, ntohs(hb.n_jobs));
 
     if (w->state == WORKER_SUSPECTED && worker_set_state(w, WORKER_ALIVE, now) == 0)
     {
