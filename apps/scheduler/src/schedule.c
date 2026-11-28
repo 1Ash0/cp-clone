@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "log.h"
+#include "preempt.h"
 #include "quota.h"
 
 /* Can this worker take the job right now? */
@@ -60,6 +61,7 @@ typedef struct
 {
     size_t qualified;            /* how many workers could take the job */
     const worker_t *runner_up;   /* the best of the others, NULL if there was only one */
+    bool made_room;              /* nobody qualified; room was made by preempting */
 } choice_t;
 
 /* Choose the best qualifying worker. Equal workers keep table order, so the
@@ -95,6 +97,11 @@ static worker_t *pick_worker(sched_t *s, const job_t *j, choice_t *choice)
 static void log_choice(const job_t *j, const worker_t *w, const choice_t *choice)
 {
     const worker_t *o = choice->runner_up;
+    if (choice->made_room)
+    {
+        log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (room made by preemption)", j->id, w->id);
+        return;
+    }
     if (!o)
     {
         log_line(SCHED_LOG_TAG, "Job %u -> Worker %u (the only worker with enough free cores, RAM and GPU)",
@@ -251,7 +258,17 @@ void sched_pass(sched_t *s, time_t now)
             continue;
         }
 
-        /* No worker qualifies. (Preemption for priority 1 jobs goes here.)
+        /* No worker qualifies. A priority 1 job may make room by preempting preemptible
+         * jobs of lower priority, and then takes the room it made. */
+        worker_t *cleared = preempt_for(s, j, now);
+        if (cleared)
+        {
+            choice_t made = {.qualified = 1, .runner_up = NULL, .made_room = true};
+            assign(j, cleared, &made, now);
+            continue;
+        }
+
+        /* Still no worker.
          * FIFO: the oldest job blocks everything behind it, so stop.
          * PRIORITY: move on to the next job. */
         if (s->algo == ALGO_FIFO)

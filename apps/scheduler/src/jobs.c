@@ -390,6 +390,13 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         return 0;
     }
     job_t *j = running_job_of(s, c, ntohl(m.job_id), m.attempt);
+    if (!j && m.reason == END_PREEMPTED)
+    {
+        /* The run we preempted reports that it is dead. The job is already back in the
+         * queue (or running again): nothing to change. */
+        log_line(SCHED_LOG_TAG, "Worker %u confirmed Job %u was preempted", c->worker_id, ntohl(m.job_id));
+        return 0;
+    }
     if (!j)
     {
         log_line(SCHED_LOG_TAG, "Worker %u: stale JOB_RESULT ignored", c->worker_id);

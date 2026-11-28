@@ -234,6 +234,9 @@ void jobs_reap(worker_ctx_t *w)
         } else if (rj.kill_reason == KILL_CANCEL) {
             reason = END_CANCELLED;
             snprintf(diag, sizeof diag, "Cancelled by request");
+        } else if (rj.kill_reason == KILL_PREEMPT) {
+            reason = END_PREEMPTED;
+            snprintf(diag, sizeof diag, "Preempted by a priority 1 job");
         } else if (rj.over_memory) {
             reason = END_MEMORY;
             snprintf(diag, sizeof diag, "Memory limit exceeded (%uMB limit)", rj.ram_mb);
