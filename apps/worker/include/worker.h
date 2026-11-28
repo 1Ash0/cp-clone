@@ -65,6 +65,9 @@ typedef struct {
     uint32_t time_sec;   /* the limit itself, for messages */
     bool     timed_out;  /* we already sent the SIGKILL */
     uint8_t  kill_reason;/* kill_reason_t if the scheduler told us to kill it, 0 if not */
+    time_t   term_sec;   /* migration: when we sent SIGTERM (a job gets MIGRATE_KILL_DELAY_SEC to save and exit) */
+    long     term_nsec;
+    bool     killed_hard;/* migration: the grace period is over and we sent SIGKILL */
     uint32_t ram_mb;     /* the job's -ram limit */
     bool     over_memory;/* macOS only: killed for using more resident memory than ram_mb */
     proc_sample_t sample;        /* the latest look inside the process */

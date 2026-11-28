@@ -177,8 +177,20 @@ void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason)
         running_job_t *j = &w->jobs[i];
         if (j->job_id != job_id)
             continue;
-        log_line(w->tag, "Job %u: killing it, as the scheduler asked", job_id);
         j->kill_reason = reason;
+        if (reason == KILL_MIGRATE) {
+            /* Migration is polite: SIGTERM lets the job save a last checkpoint and exit. If it is
+               still there after MIGRATE_KILL_DELAY_SEC, jobs_tick sends SIGKILL. */
+            log_line(w->tag, "Job %u: moving to another worker: SIGTERM now, SIGKILL in %d s if it is still running",
+                     job_id, MIGRATE_KILL_DELAY_SEC);
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            j->term_sec = t.tv_sec;
+            j->term_nsec = t.tv_nsec;
+            kill(-j->pid, SIGTERM);
+            return;
+        }
+        log_line(w->tag, "Job %u: killing it, as the scheduler asked", job_id);
         kill(-j->pid, SIGKILL);                         /* the whole group, like every other kill */
         return;
     }
@@ -199,6 +211,17 @@ void jobs_tick(worker_ctx_t *w)
             j->have_sample = true;
             if (sm.ram_bytes > j->ram_peak_bytes)
                 j->ram_peak_bytes = sm.ram_bytes;
+        }
+
+        if (j->kill_reason == KILL_MIGRATE && !j->killed_hard) {   /* the grace period for saving */
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            double waited = (double)(t.tv_sec - j->term_sec) + (double)(t.tv_nsec - j->term_nsec) / 1e9;
+            if (waited >= MIGRATE_KILL_DELAY_SEC) {
+                log_line(w->tag, "Job %u: still running %d s after SIGTERM, killing it", j->job_id, MIGRATE_KILL_DELAY_SEC);
+                j->killed_hard = true;
+                kill(-j->pid, SIGKILL);
+            }
         }
 
         if (!j->timed_out && now >= j->deadline) {
@@ -266,6 +289,9 @@ void jobs_reap(worker_ctx_t *w)
         } else if (rj.kill_reason == KILL_PREEMPT) {
             reason = END_PREEMPTED;
             snprintf(diag, sizeof diag, "Preempted by a priority 1 job");
+        } else if (rj.kill_reason == KILL_MIGRATE) {
+            reason = END_MIGRATED;                      /* however it ended (exit 0 after SIGTERM, or SIGKILL) */
+            snprintf(diag, sizeof diag, "Moved to another worker");
         } else if (rj.over_memory) {
             reason = END_MEMORY;
             snprintf(diag, sizeof diag, "Memory limit exceeded (%uMB limit)", rj.ram_mb);
