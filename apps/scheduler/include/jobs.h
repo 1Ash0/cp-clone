@@ -24,6 +24,9 @@ int handle_job_output(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                       const uint8_t *payload, time_t now);
 
+/* Give a job's cores, RAM and GPUs back to the worker it was running on. */
+void sched_release_resources(worker_t *w, const job_t *j);
+
 /* Push an [Event] line to every session logged in as the job's owner. */
 void sched_event(sched_t *s, const job_t *j, event_kind_t kind,
                  const char *fmt, ...) __attribute__((format(printf, 4, 5)));

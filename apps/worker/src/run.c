@@ -122,6 +122,22 @@ static uint64_t resident_bytes(pid_t pid)
 }
 #endif
 
+/* KILL_JOB from the scheduler (cancel, later preemption). The job is not removed
+   here: it dies, jobs_reap() collects it and reports the reason we recorded. */
+void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason)
+{
+    for (size_t i = 0; i < w->njobs; i++) {
+        running_job_t *j = &w->jobs[i];
+        if (j->job_id != job_id)
+            continue;
+        log_line(w->tag, "Job %u: killing it, as the scheduler asked", job_id);
+        j->kill_reason = reason;
+        kill(-j->pid, SIGKILL);                         /* the whole group, like every other kill */
+        return;
+    }
+    log_line(w->tag, "Job %u: asked to kill it, but it is not running here (finished already?)", job_id);
+}
+
 /* Called every tick: enforce the wall-clock limit (and, on macOS, the memory
    limit), forward fresh output. */
 void jobs_tick(worker_ctx_t *w)
@@ -181,6 +197,9 @@ void jobs_reap(worker_ctx_t *w)
         } else if (rj.timed_out) {
             reason = END_TIMEOUT;
             snprintf(diag, sizeof diag, "Wall-clock timeout exceeded (%us limit)", rj.time_sec);
+        } else if (rj.kill_reason == KILL_CANCEL) {
+            reason = END_CANCELLED;
+            snprintf(diag, sizeof diag, "Cancelled by request");
         } else if (rj.over_memory) {
             reason = END_MEMORY;
             snprintf(diag, sizeof diag, "Memory limit exceeded (%uMB limit)", rj.ram_mb);

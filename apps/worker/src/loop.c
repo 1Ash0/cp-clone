@@ -18,6 +18,10 @@ static int on_message(worker_ctx_t *w, time_t now, time_t *heard)
         assign_job_t a;
         memcpy(&a, buf, sizeof a);
         job_start(w, &a);
+    } else if (hdr.type == MSG_KILL_JOB && hdr.length == sizeof(kill_job_t)) {
+        kill_job_t k;
+        memcpy(&k, buf, sizeof k);
+        job_kill(w, ntohl(k.job_id), k.reason);
     } else if (hdr.type != MSG_HEARTBEAT_ACK) {      /* acks arrive every 2 s: no log line */
         log_line(w->tag, "ignoring %s (%u bytes)", msg_type_str(hdr.type), hdr.length);
     }

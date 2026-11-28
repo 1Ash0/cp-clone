@@ -198,7 +198,7 @@ static job_t *running_job_of(sched_t *s, conn_t *c, uint32_t id, uint8_t attempt
     return j;
 }
 
-static void release(worker_t *w, const job_t *j)
+void sched_release_resources(worker_t *w, const job_t *j)
 {
     w->cores_free += j->cores;
     w->ram_free_mb += j->ram_mb;
@@ -266,6 +266,14 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         log_line(SCHED_LOG_TAG, "%s: JOB_RESULT with a bad outcome, closing", c->peer_str);
         return -1;
     }
+    /* The last word of a job we cancelled: its resources were returned when the
+     * cancel was sent, so there is nothing left to do. */
+    const job_t *gone = sched_find_job(s, ntohl(m.job_id));
+    if (gone && gone->state == JOB_CANCELLED && gone->worker_id == c->worker_id)
+    {
+        log_line(SCHED_LOG_TAG, "Worker %u confirmed Job %u is stopped", c->worker_id, gone->id);
+        return 0;
+    }
     job_t *j = running_job_of(s, c, ntohl(m.job_id), m.attempt);
     if (!j)
     {
@@ -275,7 +283,7 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 
     worker_t *w = sched_find_worker(s, c->worker_id);
     if (w)
-        release(w, j);
+        sched_release_resources(w, j);
 
     bool ok = m.outcome == JOB_COMPLETED;
     job_set_state(j, ok ? JOB_COMPLETED : JOB_FAILED, now);

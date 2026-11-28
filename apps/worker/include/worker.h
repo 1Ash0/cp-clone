@@ -41,6 +41,7 @@ typedef struct {
     time_t   deadline;   /* wall-clock moment we kill it */
     uint32_t time_sec;   /* the limit itself, for messages */
     bool     timed_out;  /* we already sent the SIGKILL */
+    uint8_t  kill_reason;/* kill_reason_t if the scheduler told us to kill it, 0 if not */
     uint32_t ram_mb;     /* the job's -ram limit */
     bool     over_memory;/* macOS only: killed for using more resident memory than ram_mb */
     off_t    sent;       /* bytes of output.log already forwarded */
@@ -78,6 +79,7 @@ void job_dir_remove(uint32_t job_id);                                      /* rm
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);
 void ctx_free(worker_ctx_t *w);
 void job_start(worker_ctx_t *w, const assign_job_t *a);  /* fork + exec, sends JOB_STARTED */
+void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason); /* the scheduler said so: SIGKILL the job */
 void jobs_tick(worker_ctx_t *w);                         /* kill overdue jobs, forward new output */
 void jobs_reap(worker_ctx_t *w);                         /* finished children -> JOB_RESULT */
 

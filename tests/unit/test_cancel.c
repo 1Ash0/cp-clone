@@ -96,9 +96,64 @@ static void test_only_clients_may_cancel(void)
     puts("ok  a connection that is not a logged-in client cannot cancel");
 }
 
+static void test_running(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    worker_t *w = add_worker(4, 1024);
+    job_t *j = add_job(2, 300);
+
+    sched_pass(&s, 1); /* it starts: 2 cores and 300 MB are now taken */
+    CHECK(j->state == JOB_RUNNING && w->cores_free == 2 && w->ram_free_mb == 724 && w->running_jobs == 1);
+    msg_hdr_t hdr;
+    assign_job_t assigned;
+    CHECK(recv_msg(peer, &hdr, &assigned, sizeof assigned) == 0 && hdr.type == MSG_ASSIGN_JOB);
+
+    send_cancel(c, j->id, 5);
+    CHECK(j->state == JOB_CANCELLED);
+
+    kill_job_t k;
+    CHECK(recv_msg(peer, &hdr, &k, sizeof k) == 0); /* the worker is told to kill it */
+    CHECK(hdr.type == MSG_KILL_JOB && ntohl(k.job_id) == j->id && k.reason == KILL_CANCEL);
+
+    CHECK(w->cores_free == 4 && w->ram_free_mb == 1024 && w->running_jobs == 0); /* given back at once */
+    CHECK(strstr(next_event(fd).text, "Job 1 RUNNING -> CANCELLED (requested by lordz).") != NULL);
+    CHECK(next_reply(fd).err == ERR_OK);
+    puts("ok  a RUNNING job: KILL_JOB goes to its worker, resources return at once");
+
+    /* The worker then reports the job dead. That must not give the resources back twice. */
+    job_result_t res;
+    memset(&res, 0, sizeof res);
+    res.job_id = htonl(j->id);
+    res.attempt = j->attempt;
+    res.outcome = JOB_FAILED;
+    res.reason = END_CANCELLED;
+    msg_hdr_t rh = {.type = MSG_JOB_RESULT, .req_id = 0, .length = sizeof res};
+    CHECK(handle_job_result(&s, w->conn, &rh, (const uint8_t *)&res, 6) == 0);
+    CHECK(j->state == JOB_CANCELLED && w->cores_free == 4 && w->ram_free_mb == 1024 && w->running_jobs == 0);
+    puts("ok  the worker's confirmation changes nothing");
+}
+
+static void test_freed_resources_are_reused(void)
+{
+    int fd = add_client("lordz");
+    conn_t *c = last_conn();
+    add_worker(2, 512);
+    job_t *hog = add_job(2, 500), *next = add_job(2, 500);
+
+    sched_pass(&s, 1);
+    CHECK(hog->state == JOB_RUNNING && next->state == JOB_QUEUED); /* only one fits */
+
+    send_cancel(c, hog->id, 2); /* handle_cancel runs a pass after cancelling */
+    CHECK(next->state == JOB_RUNNING);
+    (void)fd;
+    puts("ok  cancelling a running job lets the next queued job start");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_queued, test_waiting, test_refusals, test_only_clients_may_cancel};
+    void (*tests[])(void) = {test_queued, test_waiting, test_refusals, test_only_clients_may_cancel,
+                             test_running, test_freed_resources_are_reused};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)
     {
         setup(ALGO_FIFO);
