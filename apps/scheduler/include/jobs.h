@@ -13,6 +13,9 @@ job_t *sched_find_job(sched_t *s, uint32_t id);
 int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                   const uint8_t *payload, time_t now);
 
+int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                  const uint8_t *payload, time_t now);
+
 /* worker -> scheduler */
 int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
                        const uint8_t *payload, time_t now);

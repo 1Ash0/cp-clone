@@ -119,6 +119,48 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return 0;
 }
 
+/* ---------- STATUS ---------- */
+
+static bool is_finished(job_state_t st)
+{
+    return st == JOB_COMPLETED || st == JOB_FAILED || st == JOB_CANCELLED ||
+           st == JOB_FAILED_PERMANENT;
+}
+
+/* Anyone may look at any job. Live telemetry fields stay zero until the
+ * workers report them (later step). */
+int handle_status(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                  const uint8_t *payload, time_t now)
+{
+    (void)now;
+    status_req_t rq;
+    if (c->role != ROLE_CLIENT || hdr->length != sizeof rq)
+    {
+        log_line(SCHED_LOG_TAG, "%s: bad STATUS_REQ, closing", c->peer_str);
+        return -1;
+    }
+    memcpy(&rq, payload, sizeof rq);
+
+    status_resp_t r;
+    memset(&r, 0, sizeof r);
+    r.job_id = rq.job_id; /* still in network order */
+
+    const job_t *j = sched_find_job(s, ntohl(rq.job_id));
+    if (!j)
+        r.err = ERR_NO_SUCH_JOB;
+    else
+    {
+        r.state = j->state;
+        snprintf(r.user, sizeof r.user, "%s", j->owner);
+        r.worker_id = htonl(j->worker_id);
+        r.attempt = j->attempt;
+        r.ram_limit_mb = htonl(j->ram_mb);
+        r.finished = is_finished(j->state);
+        snprintf(r.reason, sizeof r.reason, "%s", j->reason);
+    }
+    return conn_send(c, MSG_STATUS_RESP, hdr->req_id, &r, sizeof r);
+}
+
 /* ---------- events ---------- */
 
 void sched_event(sched_t *s, const job_t *j, event_kind_t kind,
@@ -233,6 +275,8 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 
     bool ok = m.outcome == JOB_COMPLETED;
     job_set_state(j, ok ? JOB_COMPLETED : JOB_FAILED, now);
+    if (!ok)
+        snprintf(j->reason, sizeof j->reason, "%s", m.diagnosis);
     sched_event(s, j, ok ? EV_JOB_COMPLETED : EV_JOB_FAILED, "[Event] Job %u %s: %s",
                 j->id, ok ? "COMPLETED" : "FAILED", m.diagnosis);
     sched_pass(s, now); /* the job's resources are free again */

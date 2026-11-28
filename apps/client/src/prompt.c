@@ -51,6 +51,26 @@ static void print_submit_resp(const uint8_t *p, uint32_t len)
         printf("Submit failed (%s): %s\n", err_str(r.err), r.message);
 }
 
+static void print_status(const uint8_t *p, uint32_t len)
+{
+    status_resp_t r;
+    if (len != sizeof r) { puts("bad STATUS reply"); return; }
+    memcpy(&r, p, sizeof r);
+    r.user[sizeof r.user - 1] = '\0';
+    r.reason[sizeof r.reason - 1] = '\0';
+
+    uint32_t id = ntohl(r.job_id), worker = ntohl(r.worker_id);
+    if (r.err != ERR_OK) {
+        printf("[Job %u] %s\n", id, err_str(r.err));
+        return;
+    }
+    printf("[Job %u] Status: %s\n", id, job_state_str(r.state));
+    printf("[Job %u] User: %s\n", id, r.user);
+    if (worker) printf("[Job %u] Assigned to: Worker %u\n", id, worker);
+    else        printf("[Job %u] Assigned to: None\n", id);
+    if (r.reason[0]) printf("[Job %u] Reason: %s\n", id, r.reason);
+}
+
 /* Events arrive whenever the scheduler likes, so start on a fresh line. */
 static void print_event(const uint8_t *p, uint32_t len)
 {
@@ -86,14 +106,23 @@ static int run_command(int fd, char *line)
     if (!strcmp(cmd, "nodes"))
         return send_request(fd, MSG_NODES_REQ, NULL, 0);
 
-    if (!strcmp(cmd, "submit")) {
+    if (!strcmp(cmd, "status")) {
+        char *end = NULL;
+        unsigned long id = argc == 2 ? strtoul(argv[1], &end, 10) : 0;
+        if (id == 0 || *end || id > UINT32_MAX) {
+            puts("usage: status <job_id>");
+        } else {
+            status_req_t rq = { .job_id = htonl((uint32_t)id) };
+            return send_request(fd, MSG_STATUS_REQ, &rq, sizeof rq);
+        }
+    } else if (!strcmp(cmd, "submit")) {
         submit_t job;
         char err[200];
         if (parse_submit(argc, argv, &job, err, sizeof err) == 0)
             return send_request(fd, MSG_SUBMIT, &job, sizeof job);
         puts(err);
     } else if (!strcmp(cmd, "help")) {
-        puts("Commands: submit, nodes, help, exit");
+        puts("Commands: submit, status, nodes, help, exit");
     } else {
         printf("Unknown command '%s'. Type 'help'.\n", cmd);
     }
@@ -138,6 +167,8 @@ void client_run(int fd)
                 print_nodes(buf, hdr.length);
             else if (hdr.type == MSG_SUBMIT_RESP)
                 print_submit_resp(buf, hdr.length);
+            else if (hdr.type == MSG_STATUS_RESP)
+                print_status(buf, hdr.length);
             else if (hdr.type == MSG_EVENT)
                 print_event(buf, hdr.length);
             else

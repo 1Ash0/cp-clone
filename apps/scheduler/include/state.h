@@ -69,6 +69,8 @@ typedef struct job
     uint32_t worker_id;      /* 0 = not placed */
     uint32_t excluded_worker; /* migration: do not pick this worker, 0 = none */
 
+    char reason[MAX_REASON]; /* why it failed, empty otherwise (shown by status) */
+
     uint32_t *deps; /* expanded dependency ids (heap), NULL if none */
     uint32_t n_deps;
 } job_t;

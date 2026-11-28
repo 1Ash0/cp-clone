@@ -21,6 +21,10 @@ sleep 0.3
   echo "submit no_such_cmd_xyz -cores 1 -ram 100 -time 5"
   echo "submit ls -cores 0 -ram 100 -time 5"
   sleep 4
+  echo "status 1"
+  echo "status 2"
+  echo "status 99"
+  sleep 0.5
   echo "exit" ) | ./client 127.0.0.1 "$PORT" -user smoke >"$OUT/client.log" 2>&1
 
 fail=0
@@ -34,6 +38,11 @@ check "job 1 completed"         "Job 1 COMPLETED: Exited with code 0"
 check "job 2 failed (code 1)"   "Job 2 FAILED: Exited with code 1"
 check "job 3 failed (code 127)" "Job 3 FAILED: Exited with code 127"
 check "bad submit is refused"   "Submit failed\|are required"
+check "status shows state"      "\[Job 1\] Status: COMPLETED"
+check "status shows the owner"  "\[Job 1\] User: smoke"
+check "status shows the worker" "\[Job 1\] Assigned to: Worker 1001"
+check "status shows the reason" "\[Job 2\] Reason: Exited with code 1"
+check "status of unknown job"   "\[Job 99\] NO_SUCH_JOB"
 
 [ "$fail" = 0 ] || { echo "--- client.log"; cat "$OUT/client.log"; }
 exit "$fail"
