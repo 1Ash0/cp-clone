@@ -190,7 +190,9 @@ static int handle_register(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
 
     resp.err = ERR_OK;
     resp.worker_id = htonl(w->id);
-    return conn_send(c, MSG_REGISTER_RESP, hdr->req_id, &resp, sizeof resp);
+    int rc = conn_send(c, MSG_REGISTER_RESP, hdr->req_id, &resp, sizeof resp);
+    sched_pass(s, now); /* a new worker may be able to take queued jobs */
+    return rc;
 }
 
 static int handle_login(sched_t *s, conn_t *c, const msg_hdr_t *hdr,

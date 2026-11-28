@@ -115,6 +115,7 @@ int handle_submit(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     log_line(SCHED_LOG_TAG, "Job %u queued: '%s' for %s (cores %u, RAM %uMB, %us, prio %u)",
              j->id, j->command, j->owner, cores, ram, secs, j->prio);
     reply_submit(c, hdr->req_id, ERR_OK, j, "Queued");
+    sched_pass(s, now); /* a new job is a reason to schedule: don't wait for the tick */
     return 0;
 }
 
@@ -234,5 +235,6 @@ int handle_job_result(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     job_set_state(j, ok ? JOB_COMPLETED : JOB_FAILED, now);
     sched_event(s, j, ok ? EV_JOB_COMPLETED : EV_JOB_FAILED, "[Event] Job %u %s: %s",
                 j->id, ok ? "COMPLETED" : "FAILED", m.diagnosis);
+    sched_pass(s, now); /* the job's resources are free again */
     return 0;
 }
