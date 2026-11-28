@@ -5,16 +5,6 @@
 #include "fixture.h"
 #include "health.h"
 
-/* Next event frame the scheduler sent to this client socket. */
-static event_t next_event(int fd)
-{
-    msg_hdr_t hdr;
-    event_t ev;
-    CHECK(recv_msg(fd, &hdr, &ev, sizeof ev) == 0);
-    CHECK(hdr.type == MSG_EVENT && hdr.length == sizeof ev);
-    return ev;
-}
-
 /* Deliver a heartbeat from worker w as the scheduler's event loop would. */
 static int heartbeat(worker_t *w, time_t now, uint8_t load)
 {

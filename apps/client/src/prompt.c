@@ -78,6 +78,16 @@ static void print_status(const uint8_t *p, uint32_t len)
     if (r.reason[0]) printf("[Job %u] Reason: %s\n", id, r.reason);
 }
 
+/* The scheduler's answer to cancel (and later migrate): a sentence, plus an error code. */
+static void print_generic(const uint8_t *p, uint32_t len)
+{
+    generic_resp_t r;
+    if (len != sizeof r) { puts("bad reply"); return; }
+    memcpy(&r, p, sizeof r);
+    r.message[sizeof r.message - 1] = '\0';
+    printf("[Client] %s%s\n", r.err == ERR_OK ? "" : "Not done: ", r.message);
+}
+
 /* Events arrive whenever the scheduler likes, so start on a fresh line. */
 static void print_event(const uint8_t *p, uint32_t len)
 {
@@ -114,14 +124,17 @@ static int run_command(int fd, char *line)
     if (!strcmp(cmd, "nodes"))
         return send_request(fd, MSG_NODES_REQ, NULL, 0);
 
-    if (!strcmp(cmd, "status")) {
+    if (!strcmp(cmd, "status") || !strcmp(cmd, "cancel")) {
         char *end = NULL;
         unsigned long id = argc == 2 ? strtoul(argv[1], &end, 10) : 0;
         if (id == 0 || *end || id > UINT32_MAX) {
-            puts("usage: status <job_id>");
-        } else {
+            printf("usage: %s <job_id>\n", cmd);
+        } else if (!strcmp(cmd, "status")) {
             status_req_t rq = { .job_id = htonl((uint32_t)id) };
             return send_request(fd, MSG_STATUS_REQ, &rq, sizeof rq);
+        } else {
+            cancel_req_t rq = { .job_id = htonl((uint32_t)id) };
+            return send_request(fd, MSG_CANCEL_REQ, &rq, sizeof rq);
         }
     } else if (!strcmp(cmd, "submit")) {
         submit_t job;
@@ -130,7 +143,7 @@ static int run_command(int fd, char *line)
             return send_request(fd, MSG_SUBMIT, &job, sizeof job);
         puts(err);
     } else if (!strcmp(cmd, "help")) {
-        puts("Commands: submit, status, nodes, help, exit");
+        puts("Commands: submit, status, cancel, nodes, help, exit");
     } else {
         printf("Unknown command '%s'. Type 'help'.\n", cmd);
     }
@@ -180,6 +193,8 @@ client_exit_t client_run(int fd)
                 print_submit_resp(buf, hdr.length);
             else if (hdr.type == MSG_STATUS_RESP)
                 print_status(buf, hdr.length);
+            else if (hdr.type == MSG_GENERIC_RESP)
+                print_generic(buf, hdr.length);
             else if (hdr.type == MSG_EVENT)
                 print_event(buf, hdr.length);
             else

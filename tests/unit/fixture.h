@@ -63,6 +63,19 @@ static inline int add_client(const char *user)
     return fd;
 }
 
+/* The next frame the scheduler sent to this client socket, which must be an event. */
+static inline event_t next_event(int fd)
+{
+    msg_hdr_t hdr;
+    event_t ev;
+    CHECK(recv_msg(fd, &hdr, &ev, sizeof ev) == 0);
+    CHECK(hdr.type == MSG_EVENT && hdr.length == sizeof ev);
+    return ev;
+}
+
+/* The last connection added: where the scheduler thinks a client or worker lives. */
+static inline conn_t *last_conn(void) { return s.conns[s.nconns - 1]; }
+
 /* A QUEUED job owned by "lordz". */
 static inline job_t *add_job(uint32_t cores, uint32_t ram)
 {
