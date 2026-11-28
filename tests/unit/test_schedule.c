@@ -53,8 +53,12 @@ static void test_worker_rules(void)
     worker_set_state(w, WORKER_ALIVE, 0);
     big->excluded_worker = w->id;
     sched_pass(&s, 0);
-    CHECK(big->state == JOB_QUEUED); /* excluded worker is skipped */
-    puts("ok  suspected and excluded workers are skipped");
+    CHECK(big->state == JOB_RUNNING); /* excluded, but no other worker qualifies: it may go back */
+    puts("ok  suspected workers are skipped; an excluded one is used only when nobody else qualifies");
+    job_set_state(big, JOB_QUEUED, 0);   /* put it back for the checks below */
+    w->cores_free += big->cores;
+    w->ram_free_mb += big->ram_mb;
+    w->running_jobs--;
 
     big->excluded_worker = 0;
     sched_pass(&s, 0);

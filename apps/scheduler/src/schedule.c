@@ -169,6 +169,8 @@ static void assign(sched_t *s, job_t *j, worker_t *w, const choice_t *choice, ti
     j->attempt++;
     j->started = false; /* until the worker says so */
     j->held_by = 0;     /* running again: whatever held it back is over */
+    j->excluded_worker = 0; /* a migration only keeps a job off its old worker for one placement */
+    j->migrating = false;
     j->charged++; /* a run costs an attempt, unless it is later given back (preempted, migrated) */
     ring_clear(&j->log); /* every attempt starts its own log */
     j->worker_id = w->id;
@@ -317,6 +319,16 @@ void sched_pass(sched_t *s, time_t now)
 
         choice_t choice;
         worker_t *w = pick_worker(s, j, &choice);
+        if (!w && j->excluded_worker)
+        {
+            /* A migrated job avoids the worker it left, but only if another one qualifies:
+             * with nowhere else to go it may return to the old worker. */
+            uint32_t avoided = j->excluded_worker;
+            j->excluded_worker = 0;
+            w = pick_worker(s, j, &choice);
+            if (!w)
+                j->excluded_worker = avoided;
+        }
         if (w)
         {
             assign(s, j, w, &choice, now);

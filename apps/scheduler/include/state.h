@@ -96,6 +96,7 @@ typedef struct job
     uint8_t charged;         /* runs that count against MAX_ATTEMPTS: preemption and migration give theirs back */
     uint32_t worker_id;      /* 0 = not placed */
     uint32_t excluded_worker; /* migration: do not pick this worker, 0 = none */
+    bool migrating;           /* a migrate request is being carried out: its worker was told to stop it */
 
     char reason[MAX_REASON]; /* why it failed, empty otherwise (shown by status) */
 
