@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define SUBMIT_USAGE "usage: submit <binary> -cores N -ram MB -time SEC -prio 1-3 [-gpu N]\n" \
-                     "                       [-depends-on 1,2,g3] [-group N] [-every SEC]"
+                     "                       [-depends-on 1,2,g3] [-group N] [-every SEC] [-preemptible]"
 
 static int parse_num(const char *s, uint32_t *out)
 {
@@ -63,10 +63,16 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
     snprintf(out->binary, sizeof out->binary, "%s", argv[1]);
 
     uint32_t cores = 0, ram = 0, secs = 0, gpu = 0, prio = 0, group = 0, every = 0;   /* 0 = not given */
-    for (int i = 2; i < argc; i += 2) {
+    for (int i = 2; i < argc; ) {      /* each option moves i on by one or two, below */
+        if (!strcmp(argv[i], "-preemptible")) {     /* the only flag without a value */
+            out->preemptible = 1;
+            i += 1;
+            continue;
+        }
         if (!strcmp(argv[i], "-depends-on")) {
             if (i + 1 >= argc) { fail(err, cap, "-depends-on", "(missing)"); return -1; }
             if (parse_dep_list(argv[i + 1], out, err, cap) < 0) return -1;
+            i += 2;
             continue;
         }
 
@@ -85,6 +91,7 @@ int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
             fail(err, cap, argv[i], i + 1 < argc ? argv[i + 1] : "(missing)");
             return -1;
         }
+        i += 2;
     }
     if (!cores || !ram || !secs) { snprintf(err, cap, "-cores, -ram and -time are required, all above 0"); return -1; }
     if (prio < 1 || prio > 3)    { snprintf(err, cap, "-prio is required: 1 (highest), 2 or 3 (lowest)"); return -1; }

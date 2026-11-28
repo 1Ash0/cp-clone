@@ -96,6 +96,20 @@ static void test_every(void)
     puts("ok  -every makes a cron template request, 0 and junk are refused");
 }
 
+static void test_preemptible(void)
+{
+    submit_t j;
+    char err[300];
+    CHECK(parse(BASE, &j, err, sizeof err) == 0 && j.preemptible == 0);
+    CHECK(parse(BASE " -preemptible", &j, err, sizeof err) == 0 && j.preemptible == 1);
+    /* a flag without a value in the middle must not swallow the next option */
+    CHECK(parse("submit ls -preemptible -cores 2 -ram 100 -time 5 -prio 3 -gpu 1", &j, err, sizeof err) == 0);
+    CHECK(j.preemptible == 1 && ntohl(j.cores) == 2 && j.prio == 3 && ntohl(j.gpu) == 1);
+    CHECK(parse(BASE " -preemptible -every 30 -group 2", &j, err, sizeof err) == 0);
+    CHECK(j.preemptible == 1 && ntohl(j.every_sec) == 30 && ntohl(j.group_id) == 2);
+    puts("ok  -preemptible is a flag without a value and does not disturb the other options");
+}
+
 static void test_too_many(void)
 {
     submit_t j;
@@ -122,6 +136,7 @@ int main(void)
     test_dependencies();
     test_bad_dependencies();
     test_every();
+    test_preemptible();
     test_too_many();
     return 0;
 }
