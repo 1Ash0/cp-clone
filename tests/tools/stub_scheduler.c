@@ -37,9 +37,35 @@ int main(int argc, char **argv)
     resp.worker_id = htonl(1001);
     send_msg(fd, MSG_REGISTER_RESP, h.req_id, &resp, sizeof resp);
 
-    char buf[256];
-    while (recv_msg(fd, &h, buf, sizeof buf) == 0)   /* hold open until the worker exits */
-        ;
+    /* mode "job <command>": hand the worker one job, print what comes back, stop at the result. */
+    int one_job = !strcmp(mode, "job") && argc > 3;
+    if (one_job) {
+        assign_job_t a;
+        memset(&a, 0, sizeof a);
+        a.job_id   = htonl(1);
+        a.attempt  = 1;
+        a.cores    = htonl(1);
+        a.ram_mb   = htonl(256);
+        a.time_sec = htonl(5);
+        a.binary_mode = BIN_PATH_COMMAND;
+        snprintf(a.command, sizeof a.command, "%s", argv[3]);
+        send_msg(fd, MSG_ASSIGN_JOB, 0, &a, sizeof a);
+    }
+
+    static char buf[64 * 1024];
+    while (recv_msg(fd, &h, buf, sizeof buf) == 0) { /* hold open until the worker exits */
+        if (h.type == MSG_JOB_OUTPUT && h.length >= sizeof(output_hdr_t)) {
+            size_t n = h.length - sizeof(output_hdr_t);
+            printf("[stub] JOB_OUTPUT %zu bytes\n", n);
+            fwrite(buf + sizeof(output_hdr_t), 1, n, stdout);
+        } else if (h.type == MSG_JOB_RESULT && h.length == sizeof(job_result_t)) {
+            job_result_t r;
+            memcpy(&r, buf, sizeof r);
+            printf("[stub] JOB_RESULT outcome=%u reason=%u diagnosis=\"%s\"\n",
+                   r.outcome, r.reason, r.diagnosis);
+            if (one_job) break;
+        }
+    }
     printf("[stub] worker disconnected\n");
     return 0;
 }
