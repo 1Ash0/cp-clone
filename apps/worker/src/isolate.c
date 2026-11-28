@@ -5,6 +5,7 @@
 #include <grp.h>
 #include <pwd.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -89,6 +90,20 @@ void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint
         close(in);
         close(outf);
     }
+
+    /* 2c. The checkpoint directory: a place where the job can save its progress. It lives
+          inside the job directory (so it is cleaned up with it) and belongs to the job's
+          user. If a saved checkpoint was put there for us (a job that starts again), that
+          file is handed over too. The job learns the path from OSN_CHECKPOINT_DIR. */
+    if (mkdir(JOB_CKPT_SUBDIR, 0755) < 0 && errno != EEXIST) die("create the checkpoint directory");
+    if (u->drop) {
+        if (lchown(JOB_CKPT_SUBDIR, u->uid, u->gid) < 0) die("chown the checkpoint directory");
+        if (lchown(JOB_CKPT_SUBDIR "/" JOB_CKPT_FILE, u->uid, u->gid) < 0 && errno != ENOENT)
+            die("chown the saved checkpoint");
+    }
+    char ckpt_dir[96];
+    snprintf(ckpt_dir, sizeof ckpt_dir, JOB_DIR_FMT "/" JOB_CKPT_SUBDIR, job_id);
+    setenv(ENV_CHECKPOINT_DIR, ckpt_dir, 1);
 
     /* 3. Drop root: groups first, then gid, then uid (after setuid we can no
           longer change the other two). Every call is checked, and we make
