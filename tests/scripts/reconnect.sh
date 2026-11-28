@@ -12,7 +12,8 @@ TCP=${TCP:-18400}
 UDP=${UDP:-19400}
 OUT=$(mktemp -d)
 BIN=/tmp/osn_testbin
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
+CLIENT=0
+trap 'kill $(jobs -p) $CLIENT 2>/dev/null; rm -rf "$OUT"' EXIT
 
 mkdir -p "$BIN" && chmod 755 "$BIN" && cp tests/bin/spin "$BIN/" && chmod 755 "$BIN/spin"
 
@@ -34,6 +35,7 @@ sleep 0.4
   echo "submit $BIN/spin -cores 1 -ram 100 -time 60 -prio 2"   # runs until the scheduler vanishes
   sleep 25
   echo "exit" ) | ./client -user rc -discovery-port "$UDP" >"$OUT/client.log" 2>&1 &
+CLIENT=$!
 wait_for "$OUT/client.log" "Job 1 RUNNING" 5
 check "job is running before the scheduler stops" "$OUT/client.log" "Job 1 RUNNING"
 
