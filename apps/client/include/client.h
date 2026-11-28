@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "protocol_defs.h"
 
 #define CLIENT_LOG_TAG "CLIENT"
 #define LOGIN_REQ_ID 1u
@@ -24,6 +25,10 @@ int client_parse_args(int argc, char **argv, client_cfg_t *cfg);
 /* login.c: send LOGIN and wait for the reply. `msg` gets the scheduler's
    text (welcome or reason). 0 ok, -1 I/O error or EOF, -2 rejected / malformed reply */
 int client_login(int fd, const char *user, char *msg, size_t msg_cap);
+
+/* submit.c: turn  submit <binary> -cores N -ram MB -time SEC [-prio 1-3] [-gpu N]
+   (argv[0] is "submit") into a wire struct. 0 ok, -1 with a message in `err` */
+int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap);
 
 /* prompt.c: the "client>" loop over stdin and the socket.
    Returns when the user exits or the scheduler goes away. */

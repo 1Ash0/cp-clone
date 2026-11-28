@@ -1,0 +1,56 @@
+#include "client.h"
+#include "protocol_defs.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SUBMIT_USAGE "usage: submit <binary> -cores N -ram MB -time SEC [-prio 1-3] [-gpu N]"
+
+static int parse_num(const char *s, uint32_t *out)
+{
+    if (!*s || *s == '-' || *s == '+') return -1;
+    char *end; errno = 0;
+    unsigned long v = strtoul(s, &end, 10);
+    if (errno || *end || v > UINT32_MAX) return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
+static void fail(char *err, size_t cap, const char *what, const char *val)
+{
+    snprintf(err, cap, "invalid %s '%s'\n" SUBMIT_USAGE, what, val);
+}
+
+int parse_submit(int argc, char **argv, submit_t *out, char *err, size_t cap)
+{
+    if (argc < 2 || argv[1][0] == '-') { snprintf(err, cap, SUBMIT_USAGE); return -1; }
+    if (strlen(argv[1]) >= sizeof out->binary) { fail(err, cap, "binary", "(too long)"); return -1; }
+
+    uint32_t cores = 0, ram = 0, secs = 0, gpu = 0, prio = 2;   /* prio 2 = middle */
+    for (int i = 2; i < argc; i += 2) {
+        uint32_t *dst = NULL;
+        if      (!strcmp(argv[i], "-cores")) dst = &cores;
+        else if (!strcmp(argv[i], "-ram"))   dst = &ram;
+        else if (!strcmp(argv[i], "-time"))  dst = &secs;
+        else if (!strcmp(argv[i], "-prio"))  dst = &prio;
+        else if (!strcmp(argv[i], "-gpu"))   dst = &gpu;
+        else { fail(err, cap, "option", argv[i]); return -1; }
+
+        if (i + 1 >= argc || parse_num(argv[i + 1], dst)) {
+            fail(err, cap, argv[i], i + 1 < argc ? argv[i + 1] : "(missing)");
+            return -1;
+        }
+    }
+    if (!cores || !ram || !secs) { snprintf(err, cap, "-cores, -ram and -time are required, all above 0"); return -1; }
+    if (prio < 1 || prio > 3)    { snprintf(err, cap, "-prio must be 1, 2 or 3"); return -1; }
+
+    memset(out, 0, sizeof *out);
+    snprintf(out->binary, sizeof out->binary, "%s", argv[1]);
+    out->cores    = htonl(cores);
+    out->ram_mb   = htonl(ram);
+    out->time_sec = htonl(secs);
+    out->gpu      = htonl(gpu);
+    out->prio     = (uint8_t)prio;
+    return 0;
+}

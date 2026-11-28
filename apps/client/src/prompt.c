@@ -38,22 +38,52 @@ static void print_nodes(const uint8_t *p, uint32_t len)
     }
 }
 
+static void print_submit_resp(const uint8_t *p, uint32_t len)
+{
+    submit_resp_t r;
+    if (len != sizeof r) { puts("bad SUBMIT reply"); return; }
+    memcpy(&r, p, sizeof r);
+    r.message[sizeof r.message - 1] = '\0';
+
+    if (r.err == ERR_OK)
+        printf("Job %u queued.\n", ntohl(r.id));
+    else
+        printf("Submit failed (%s): %s\n", err_str(r.err), r.message);
+}
+
+/* Send a request and leave the prompt for the reply to bring back. */
+static int send_request(int fd, uint16_t type, const void *payload, uint32_t len)
+{
+    if (send_msg(fd, type, next_req_id++, payload, len) < 0) {
+        puts("Lost connection to the scheduler.");
+        return 1;
+    }
+    return 0;
+}
+
 /* One command line. Returns 1 to quit, 0 to keep going. */
 static int run_command(int fd, char *line)
 {
-    char *cmd = strtok(line, " \t\r");
-    if (!cmd) { show_prompt(); return 0; }
+    char *argv[16];
+    int argc = 0;
+    for (char *t = strtok(line, " \t\r"); t && argc < 16; t = strtok(NULL, " \t\r"))
+        argv[argc++] = t;
+    if (argc == 0) { show_prompt(); return 0; }
 
+    const char *cmd = argv[0];
     if (!strcmp(cmd, "exit") || !strcmp(cmd, "quit"))
         return 1;
-    if (!strcmp(cmd, "help")) {
-        puts("Commands: nodes, help, exit");
-    } else if (!strcmp(cmd, "nodes")) {
-        if (send_msg(fd, MSG_NODES_REQ, next_req_id++, NULL, 0) < 0) {
-            puts("Lost connection to the scheduler.");
-            return 1;
-        }
-        return 0;                       /* prompt comes back after the reply */
+    if (!strcmp(cmd, "nodes"))
+        return send_request(fd, MSG_NODES_REQ, NULL, 0);
+
+    if (!strcmp(cmd, "submit")) {
+        submit_t job;
+        char err[200];
+        if (parse_submit(argc, argv, &job, err, sizeof err) == 0)
+            return send_request(fd, MSG_SUBMIT, &job, sizeof job);
+        puts(err);
+    } else if (!strcmp(cmd, "help")) {
+        puts("Commands: submit, nodes, help, exit");
     } else {
         printf("Unknown command '%s'. Type 'help'.\n", cmd);
     }
@@ -96,6 +126,8 @@ void client_run(int fd)
             }
             if (hdr.type == MSG_NODES_RESP)
                 print_nodes(buf, hdr.length);
+            else if (hdr.type == MSG_SUBMIT_RESP)
+                print_submit_resp(buf, hdr.length);
             else
                 log_line(CLIENT_LOG_TAG, "ignoring %s", msg_type_str(hdr.type));
             show_prompt();
