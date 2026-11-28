@@ -229,10 +229,63 @@ static int handle_login(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     return conn_send(c, MSG_LOGIN_RESP, hdr->req_id, &resp, sizeof resp);
 }
 
+/* Reply is nodes_resp_t followed by one node_info_t per worker. DEAD
+ * workers are history, so they are left out. */
+static int handle_nodes(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
+                        const uint8_t *payload, time_t now)
+{
+    (void)payload;
+    (void)now;
+    if (c->role != ROLE_CLIENT)
+    {
+        log_line(SCHED_LOG_TAG, "%s: NODES_REQ before LOGIN, closing", c->peer_str);
+        return -1;
+    }
+
+    size_t count = 0;
+    for (size_t i = 0; i < s->nworkers; i++)
+        if (s->workers[i]->state != WORKER_DEAD)
+            count++;
+
+    size_t len = sizeof(nodes_resp_t) + count * sizeof(node_info_t);
+    uint8_t *buf = calloc(1, len);
+    if (!buf)
+        return -1;
+
+    nodes_resp_t head = {.count = htonl((uint32_t)count)};
+    memcpy(buf, &head, sizeof head);
+
+    size_t at = sizeof head;
+    for (size_t i = 0; i < s->nworkers; i++)
+    {
+        const worker_t *w = s->workers[i];
+        if (w->state == WORKER_DEAD)
+            continue;
+        node_info_t n = {
+            .id = htonl(w->id),
+            .state = (uint8_t)w->state,
+            .cores_free = htonl(w->cores_free),
+            .cores_total = htonl(w->cores_total),
+            .ram_free_mb = htonl(w->ram_free_mb),
+            .ram_total_mb = htonl(w->ram_total_mb),
+            .gpu_free = htonl(w->gpu_free),
+            .gpu_total = htonl(w->gpu_total),
+            .running_jobs = htonl(w->running_jobs),
+        };
+        memcpy(buf + at, &n, sizeof n);
+        at += sizeof n;
+    }
+
+    int rc = conn_send(c, MSG_NODES_RESP, hdr->req_id, buf, (uint32_t)len);
+    free(buf);
+    return rc;
+}
+
 /* Indexed by msg_type_t. NULL = known type, not implemented yet. */
 static const msg_handler_fn handlers[MSG_HEARTBEAT_ACK + 1] = {
     [MSG_REGISTER] = handle_register,
     [MSG_LOGIN] = handle_login,
+    [MSG_NODES_REQ] = handle_nodes,
 };
 
 static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
