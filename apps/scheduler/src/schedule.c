@@ -19,6 +19,20 @@ static bool fits(const worker_t *w, const job_t *j)
            w->gpu_free >= j->gpu;
 }
 
+/* Is `j` held back because it was preempted and the job that took its room is still
+ * starting? The hold ends as soon as that job has started, and also if it never will:
+ * cancelled, failed, lost, back in the queue. */
+static bool held_back(sched_t *s, job_t *j)
+{
+    if (!j->held_by)
+        return false;
+    const job_t *holder = sched_find_job(s, j->held_by);
+    if (holder && holder->state == JOB_RUNNING && !holder->started)
+        return true;
+    j->held_by = 0;
+    return false;
+}
+
 /* What settled a comparison between two qualifying workers. */
 typedef enum
 {
@@ -138,6 +152,8 @@ static void assign(job_t *j, worker_t *w, const choice_t *choice, time_t now)
     if (job_set_state(j, JOB_RUNNING, now) < 0)
         return;
     j->attempt++;
+    j->started = false; /* until the worker says so */
+    j->held_by = 0;     /* running again: whatever held it back is over */
     j->charged++; /* a run costs an attempt, unless it is later given back (preempted, migrated) */
     ring_clear(&j->log); /* every attempt starts its own log */
     j->worker_id = w->id;
@@ -238,7 +254,10 @@ void sched_pass(sched_t *s, time_t now)
         if (j->state != JOB_QUEUED)
             continue; /* started earlier in this very pass */
 
-        /* (the preempted-job hold goes here) */
+        /* Preempted-job hold: a job that was just preempted waits until the priority 1 job
+         * that took its room has started. Otherwise it could grab the room straight back. */
+        if (held_back(s, j))
+            continue;
 
         /* User quota: a user holding more than half the cluster's cores gives way to
          * another user's waiting job, even a lower-priority one. Skipping is not

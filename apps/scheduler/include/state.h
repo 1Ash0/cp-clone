@@ -95,6 +95,9 @@ typedef struct job
 
     char reason[MAX_REASON]; /* why it failed, empty otherwise (shown by status) */
 
+    bool started;            /* the worker has confirmed this run is going (JOB_STARTED) */
+    uint32_t held_by;        /* preempted: wait until this priority 1 job has started, 0 = no hold */
+
     /* what the job uses: live from heartbeats while it runs, final once it is over */
     uint32_t ram_used_mb, peak_ram_mb;
     uint64_t page_faults, cpu_time_ms;

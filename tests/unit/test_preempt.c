@@ -262,9 +262,66 @@ static void test_unusable_workers_are_not_cleared(void)
     puts("ok  preemption: only ALIVE workers are cleared");
 }
 
+/* A preempted job and the priority 1 job that took its room, with the worker roomy again
+ * (as if more capacity had appeared), to see whether the victim is allowed back in. */
+static void test_hold_until_the_urgent_job_started(void)
+{
+    worker_t *w = add_worker(2, 1024);
+    job_t *victim = make_job(2, 3, 1, 1);
+    sched_pass(&s, 1);
+    job_t *urgent = make_job(1, 1, 0, 5);
+    sched_pass(&s, 2);
+    CHECK(urgent->state == JOB_RUNNING && !urgent->started);
+    CHECK(victim->state == JOB_QUEUED && victim->held_by == urgent->id);
+
+    w->cores_free = 2; /* room for the victim to run again... */
+    sched_pass(&s, 3);
+    CHECK(victim->state == JOB_QUEUED); /* ...but the urgent job has not started: the victim waits */
+
+    urgent->started = true; /* JOB_STARTED arrives */
+    sched_pass(&s, 4);
+    CHECK(victim->state == JOB_RUNNING && victim->held_by == 0);
+    puts("ok  hold: a preempted job waits until the priority 1 job has started");
+}
+
+static void test_hold_ends_if_the_urgent_job_never_starts(void)
+{
+    worker_t *w = add_worker(2, 1024);
+    job_t *victim = make_job(2, 3, 1, 1);
+    sched_pass(&s, 1);
+    job_t *urgent = make_job(1, 1, 0, 5);
+    sched_pass(&s, 2);
+    CHECK(victim->held_by == urgent->id);
+
+    CHECK(job_set_state(urgent, JOB_CANCELLED, 3) == 0); /* cancelled before it started */
+    sched_release_resources(w, urgent);
+    w->cores_free = 2;
+    sched_pass(&s, 4);
+    CHECK(victim->state == JOB_RUNNING); /* the hold is released */
+    puts("ok  hold: released when the priority 1 job is cancelled or fails before starting");
+}
+
+static void test_held_job_does_not_block_the_queue(void)
+{
+    s.algo = ALGO_FIFO;
+    worker_t *w = add_worker(2, 1024);
+    job_t *victim = make_job(2, 3, 1, 1);
+    sched_pass(&s, 1);
+    job_t *urgent = make_job(1, 1, 0, 5);
+    sched_pass(&s, 2);
+    CHECK(victim->held_by == urgent->id && victim->state == JOB_QUEUED);
+
+    w->cores_free = 1; /* one core free */
+    job_t *other = make_job(1, 2, 0, 6); /* submitted after the victim */
+    sched_pass(&s, 3);
+    CHECK(other->state == JOB_RUNNING); /* the held victim is skipped, even under FIFO, not waited for */
+    puts("ok  hold: a held job is skipped, it does not stop the pass");
+}
+
 int main(void)
 {
-    void (*tests[])(void) = {test_basic_preemption, test_just_enough_victims_lowest_priority_first,
+    void (*tests[])(void) = {test_hold_until_the_urgent_job_started, test_hold_ends_if_the_urgent_job_never_starts,
+                             test_held_job_does_not_block_the_queue, test_basic_preemption, test_just_enough_victims_lowest_priority_first,
                              test_victim_order_across_priorities, test_who_may_preempt_and_be_preempted,
                              test_only_priority_one_preempts, test_equal_priority_is_not_preempted,
                              test_nothing_killed_if_it_would_not_help, test_ram_and_gpu_count_too,

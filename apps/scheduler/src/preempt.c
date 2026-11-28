@@ -107,6 +107,7 @@ worker_t *preempt_for(sched_t *s, const job_t *j, time_t now)
         job_set_state(v, JOB_QUEUED, now);
         v->charged--; /* a preemption is not a fault: this run does not cost an attempt */
         v->worker_id = 0;
+        v->held_by = j->id; /* it must not take the room straight back: see the hold in the pass */
     }
     free(victims);
     return best;

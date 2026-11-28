@@ -319,6 +319,7 @@ int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         log_line(SCHED_LOG_TAG, "Worker %u: stale JOB_STARTED ignored", c->worker_id);
         return 0;
     }
+    j->started = true;
     log_line(SCHED_LOG_TAG, "Job %u running on worker %u (pid %u)",
              j->id, j->worker_id, ntohl(m.pid));
     if (j->attempt > 1) /* a retry says so; the first run does not */
