@@ -102,6 +102,7 @@ int  cache_part_path(const char *hash, uint32_t job_id, char *out, size_t cap); 
 const char *cache_store(const char *part_path, const char *program, const char *hash, uint64_t size);
 size_t cache_hashes(sha1_hex_t *out, size_t max);        /* what is cached, for the scheduler */
 uint64_t cache_bytes(void);
+size_t cache_evict(const char *keep_hash);              /* over the limit: delete least recently used programs (never keep_hash, never a pinned one); how many went */
 size_t cache_count(void);
 
 /* fetch.c: jobs whose program has to arrive before they can start. */

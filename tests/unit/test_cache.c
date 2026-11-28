@@ -141,8 +141,82 @@ static void test_restart_scan(void)
     puts("ok  cache: a restart finds what is in the folder again and cleans up half downloads");
 }
 
+#define H3 "3333333333333333333333333333333333333333"
+
+static int on_disk(const char *hash)
+{
+    return cache_find(hash) != NULL;
+}
+
+static void test_least_recently_used_goes_first(void)
+{
+    fresh_cache(2000);                       /* room for two of the three 700-byte programs */
+    store("a", H1, 700);
+    store("b", H2, 700);
+    CHECK(cache_evict(H2) == 0);             /* 1400 bytes: under the limit */
+
+    cache_touch(H1);                         /* a job starts from A: A is the recent one now */
+    store("c", H3, 700);                     /* 2100 bytes: over the limit */
+    CHECK(cache_evict(H3) == 1);
+
+    CHECK(on_disk(H1) && on_disk(H3));       /* A (used lately) and C (just stored) stay... */
+    CHECK(!on_disk(H2));                     /* ...B, the least recently used, goes */
+    CHECK(cache_bytes() == 1400 && cache_count() == 2);
+    puts("ok  eviction: the least recently used program goes, a touched one is spared");
+}
+
+static void test_evicted_file_is_really_deleted(void)
+{
+    fresh_cache(500);
+    const char *old = store("old", H1, 400);
+    char path[300];
+    snprintf(path, sizeof path, "%s", old);
+    store("new", H2, 400);
+    CHECK(cache_evict(H2) == 1);
+    CHECK(access(path, F_OK) != 0);
+    puts("ok  eviction: the file is deleted from the folder, not just forgotten");
+}
+
+static void test_just_stored_and_pinned_programs_are_safe(void)
+{
+    fresh_cache(1000);
+    store("big", H1, 3000);                  /* larger than the whole limit by itself */
+    CHECK(cache_evict(H1) == 0 && on_disk(H1)); /* the one just stored is never evicted */
+
+    fresh_cache(1000);
+    store("running", H1, 600);
+    cache_pin(H1);                           /* a running job uses it */
+    store("other", H2, 600);
+    CHECK(cache_evict(H2) == 0);             /* over the limit, but both are protected */
+    CHECK(on_disk(H1) && on_disk(H2));
+
+    cache_unpin(H1);                         /* the job ends: now it may go */
+    store("third", H3, 100);
+    CHECK(cache_evict(H3) == 1 && !on_disk(H1));
+    puts("ok  eviction: the program just stored and any program a running job uses are never evicted");
+}
+
+static void test_eviction_keeps_going_until_it_fits(void)
+{
+    fresh_cache(1000);
+    store("a", H1, 400);
+    store("b", H2, 400);
+    store("c", H3, 400);                     /* 1200 */
+    CHECK(cache_evict(H3) == 1);             /* one is enough */
+    CHECK(cache_bytes() == 800);
+
+    store("d", "4444444444444444444444444444444444444444", 900);   /* 1700: two have to go */
+    CHECK(cache_evict("4444444444444444444444444444444444444444") == 2);
+    CHECK(cache_count() == 1);
+    puts("ok  eviction: it goes on until the folder fits again");
+}
+
 int main(void)
 {
+    test_least_recently_used_goes_first();
+    test_evicted_file_is_really_deleted();
+    test_just_stored_and_pinned_programs_are_safe();
+    test_eviction_keeps_going_until_it_fits();
     test_store_and_find();
     test_names_are_made_safe();
     test_deleted_file_is_noticed();

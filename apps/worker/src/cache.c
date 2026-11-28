@@ -235,6 +235,34 @@ size_t cache_hashes(sha1_hex_t *out, size_t max)
     return n;
 }
 
+size_t cache_evict(const char *keep_hash)
+{
+    size_t evicted = 0;
+    while (cache_bytes() > cache.limit_bytes)
+    {
+        /* The least recently used program that may go: not the one just stored, and not one
+           that a running job was started from. */
+        entry_t *victim = NULL;
+        for (size_t i = 0; i < cache.n; i++)
+        {
+            entry_t *e = &cache.entries[i];
+            if (e->pinned || (keep_hash && strcmp(e->hash, keep_hash) == 0))
+                continue;
+            if (!victim || e->last_used < victim->last_used)
+                victim = e;
+        }
+        if (!victim)
+            break;                          /* everything left is protected: stay over the limit */
+
+        log_line("WORKER", "Cache over its limit (%lluMB of %lluMB): evicting %s",
+                 (unsigned long long)(cache_bytes() >> 20), (unsigned long long)(cache.limit_bytes >> 20), victim->path);
+        unlink(victim->path);
+        drop_entry(victim);
+        evicted++;
+    }
+    return evicted;
+}
+
 uint64_t cache_bytes(void)
 {
     uint64_t total = 0;

@@ -88,6 +88,15 @@ void job_assigned(worker_ctx_t *w, const assign_job_t *a)
         worker_send_result(w, id, a->attempt, END_START_FAILED, "Out of memory");
 }
 
+/* Tell the scheduler everything that is in the cache now. */
+static void report_cache(worker_ctx_t *w)
+{
+    sha1_hex_t hashes[MAX_REPORTED_HASHES];
+    size_t n = cache_hashes(hashes, MAX_REPORTED_HASHES);
+    cache_report_t head = { .n_hashes = htons((uint16_t)n) };
+    send_msg2(w->fd, MSG_CACHE_REPORT, 0, &head, sizeof head, hashes, (uint32_t)(n * sizeof hashes[0]));
+}
+
 /* The last chunk is in: is it the program we were promised? */
 static void finish(worker_ctx_t *w, struct pending_job *p)
 {
@@ -120,6 +129,12 @@ static void finish(worker_ctx_t *w, struct pending_job *p)
         return;
     }
     log_line(w->tag, "Job %u: received %llu bytes, stored as %s", id, (unsigned long long)got, stored);
+
+    /* The new program may have pushed the folder over its limit: delete the least recently
+       used ones (never this one), and tell the scheduler what is left so that it does not
+       say "you already have it" about something that is gone. */
+    if (cache_evict(a.hash) > 0)
+        report_cache(w);
     job_start(w, &a, stored);
 }
 
