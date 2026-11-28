@@ -97,15 +97,18 @@ static void print_generic(const uint8_t *p, uint32_t len)
     printf("[Client] %s%s\n", r.err == ERR_OK ? "" : "Not done: ", r.message);
 }
 
-/* The `logs` request being answered. */
+/* What the client knows about `logs` replies. Requests can be sent back to back, but the
+   scheduler answers one at a time, so the frames of one request arrive together: a frame
+   with a new request id starts a new stream. */
 static struct
 {
-    bool active;      /* a request is open: frames for any other request are stale */
-    uint32_t req_id;  /* the request they must answer */
-    uint32_t job_id;
-    bool following;   /* `-f`: it stays open until the job ends or Ctrl+C */
-    bool got_text;    /* any output arrived for it */
-    char last_char;   /* the last byte printed, to end the line properly */
+    uint32_t stream_req;  /* the request whose frames are arriving now */
+    bool got_text;        /* any output arrived for that stream */
+    char last_char;       /* the last byte printed, to end the line properly */
+
+    uint32_t follow_req;  /* request id of the follow in progress, 0 if none */
+    uint32_t follow_job;
+    uint32_t ignore_req;  /* a follow we left with Ctrl+C: its last frames are not wanted */
 } logs;
 
 /* Ctrl+C while following ends the follow, not the client. The handler only sets a
@@ -146,36 +149,35 @@ static void print_log_end(const uint8_t *p, uint32_t len)
     if (len != sizeof e) { puts("bad LOG_END"); return; }
     memcpy(&e, p, sizeof e);
     uint32_t id = ntohl(e.job_id);
+    bool following = logs.follow_req != 0 && logs.stream_req == logs.follow_req;
 
     if (e.err == ERR_NO_SUCH_JOB)
         printf("[Client] No such job (%u).\n", id);
     else if (e.err != ERR_OK)
         printf("[Client] Could not read the logs of Job %u: %s\n", id, err_str(e.err));
-    else if (!logs.got_text && !logs.following)
+    else if (!logs.got_text && !following)
         printf("[Client] Job %u has not written anything yet.\n", id);
     else if (logs.got_text && logs.last_char != '\n')
         puts("");                               /* the output stopped mid-line: end it */
 
-    if (logs.following && e.err == ERR_OK) {
-        printf("-- Job %u finished --\n", id);  /* the end of a follow */
-    }
-    if (logs.following) {
-        logs.following = false;
+    if (following) {
+        if (e.err == ERR_OK)
+            printf("-- Job %u finished --\n", id);  /* the end of a follow */
+        logs.follow_req = 0;
         catch_sigint(false);
     }
-    logs.active = false;
 }
 
 /* Ctrl+C while following: tell the scheduler, go back to the prompt. */
 static void stop_following(int fd)
 {
     interrupted = 0;
-    if (!logs.following)
+    if (!logs.follow_req)
         return;
-    logs.following = false;
-    logs.active = false;
+    logs.ignore_req = logs.follow_req;
+    logs.follow_req = 0;
     catch_sigint(false);
-    logs_stop_t st = { .job_id = htonl(logs.job_id) };
+    logs_stop_t st = { .job_id = htonl(logs.follow_job) };
     send_msg(fd, MSG_LOGS_STOP, next_req_id++, &st, sizeof st);
     puts("");
     show_prompt();
@@ -224,14 +226,11 @@ static int run_command(int fd, char *line)
         if (id == 0 || *end || id > UINT32_MAX) {
             puts("usage: logs <job_id> [-f]");
         } else {
-            logs.active = true;
-            logs.req_id = next_req_id;                  /* send_request() uses this number */
-            logs.job_id = (uint32_t)id;
-            logs.following = follow;
-            logs.got_text = false;
-            logs.last_char = '\n';
-            if (follow)
+            if (follow) {
+                logs.follow_req = next_req_id;          /* send_request() uses this number */
+                logs.follow_job = (uint32_t)id;
                 catch_sigint(true);
+            }
             logs_req_t rq = { .job_id = htonl((uint32_t)id), .follow = follow };
             return send_request(fd, MSG_LOGS_REQ, &rq, sizeof rq);
         }
@@ -276,7 +275,7 @@ client_exit_t client_run(int fd)
 
     for (;;) {
         /* While following, wake up now and then so a Ctrl+C is noticed promptly. */
-        int ready = poll(pf, 2, logs.following ? 200 : -1);
+        int ready = poll(pf, 2, logs.follow_req ? 200 : -1);
         if (interrupted)
             stop_following(fd);
         if (ready < 0) continue;                 /* EINTR: just retry */
@@ -302,7 +301,7 @@ client_exit_t client_run(int fd)
                 why = CLIENT_DISCONNECTED;
                 break;
             }
-            bool prompt_again = !logs.following; /* log text arrives in pieces; no prompt in a follow */
+            bool prompt_again = !logs.follow_req; /* no prompt in the middle of a follow */
             if (hdr.type == MSG_NODES_RESP)
                 print_nodes(buf, hdr.length);
             else if (hdr.type == MSG_SUBMIT_RESP)
@@ -312,14 +311,21 @@ client_exit_t client_run(int fd)
             else if (hdr.type == MSG_GENERIC_RESP)
                 print_generic(buf, hdr.length);
             else if (hdr.type == MSG_LOG_DATA || hdr.type == MSG_LOG_END) {
-                prompt_again = false;
-                if (!logs.active || hdr.req_id != logs.req_id)
+                prompt_again = false;           /* text arrives in pieces: prompt after the last */
+                if (logs.ignore_req && hdr.req_id == logs.ignore_req)
                     ;                           /* a leftover of a follow we already left */
-                else if (hdr.type == MSG_LOG_DATA)
-                    print_log_data(buf, hdr.length);
                 else {
-                    print_log_end(buf, hdr.length);
-                    prompt_again = true;        /* the last frame of the answer: back to the prompt */
+                    if (hdr.req_id != logs.stream_req) {   /* the first frame of a new answer */
+                        logs.stream_req = hdr.req_id;
+                        logs.got_text = false;
+                        logs.last_char = '\n';
+                    }
+                    if (hdr.type == MSG_LOG_DATA)
+                        print_log_data(buf, hdr.length);
+                    else {
+                        print_log_end(buf, hdr.length);
+                        prompt_again = !logs.follow_req;   /* the answer is complete: back to the prompt */
+                    }
                 }
             }
             else if (hdr.type == MSG_EVENT)
