@@ -7,6 +7,8 @@
 #include "jobs.h"
 #include "log.h"
 
+#define HEARTBEAT_SLACK_SEC 1
+
 /* Is this job running on that worker right now? */
 static bool runs_on(const job_t *j, const worker_t *w)
 {
@@ -74,7 +76,12 @@ void sched_check_workers(sched_t *s, time_t now)
         if (w->state == WORKER_DEAD)
             continue;
 
-        long missed = (now - w->last_heartbeat) / HEARTBEAT_INTERVAL_SEC;
+        /* A heartbeat is "missed" only after a little slack. The clock counts whole
+         * seconds and we look once a second, so a silence of N s can really be just
+         * N-1 s: without the slack a healthy worker (one beat every 2 s, a little
+         * jitter) would flap to SUSPECTED and back all day. */
+        long silent = now - w->last_heartbeat;
+        long missed = silent > HEARTBEAT_SLACK_SEC ? (silent - HEARTBEAT_SLACK_SEC) / HEARTBEAT_INTERVAL_SEC : 0;
         w->missed_heartbeats = missed > 255 ? 255 : (uint8_t)missed;
 
         if (missed >= HEARTBEAT_MISS_DEAD)

@@ -7,6 +7,8 @@
  *   1, 2  (~2 s, ~4 s)  SUSPECTED (no new jobs)
  *   3     (~6 s)        DEAD
  *
+ * (Each of those times has one second of slack added, see health.c.)
+ *
  * A heartbeat from a SUSPECTED worker puts it straight back to ALIVE. A
  * dropped connection is as good as three misses. Nothing here blocks or reads
  * the clock: callers pass `now`.
