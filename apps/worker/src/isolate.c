@@ -36,6 +36,13 @@ static void die(const char *what)
     _exit(SETUP_FAILED_EXIT);
 }
 
+static void limit(int resource, rlim_t soft, rlim_t hard, const char *name)
+{
+    struct rlimit rl = { .rlim_cur = soft, .rlim_max = hard };
+    if (setrlimit(resource, &rl) < 0)
+        die(name);
+}
+
 void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint32_t ram_mb)
 {
     char dir[64];
@@ -73,6 +80,16 @@ void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint
         }
     }
 
-    (void)time_sec;   /* the limits arrive in the next commit */
+    /* 4. Resource limits. CPU is the job's own -time: the soft limit sends
+          SIGXCPU, the hard one (a second later) SIGKILL. */
+    limit(RLIMIT_CPU, time_sec, (rlim_t)time_sec + 1, "RLIMIT_CPU");
+#ifndef __APPLE__   /* macOS does not enforce RLIMIT_AS; its memory watchdog comes later */
+    limit(RLIMIT_AS, (rlim_t)ram_mb << 20, (rlim_t)ram_mb << 20, "RLIMIT_AS");
+#else
     (void)ram_mb;
+#endif
+    /* RLIMIT_NPROC counts every process of that user, so as ourselves (not
+       root) it would count our whole desktop. Only meaningful as "nobody". */
+    if (u->drop)
+        limit(RLIMIT_NPROC, NPROC_LIMIT, NPROC_LIMIT, "RLIMIT_NPROC");
 }
