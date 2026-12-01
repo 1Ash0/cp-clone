@@ -30,6 +30,23 @@ int isolation_init(job_user_t *u)
     return 0;
 }
 
+/* The job must not inherit the worker's own plumbing: its socket to the scheduler (a job
+   could write forged frames into it), its cache or any other descriptor, and its stdin (the
+   admin types `drain` there, and a job that reads would steal the keystrokes). stdin
+   becomes /dev/null; everything above stderr is closed. Runs first, so every file the child
+   opens afterwards is its own. */
+static void detach_from_worker(void)
+{
+    int null = open("/dev/null", O_RDONLY);
+    if (null < 0 || dup2(null, STDIN_FILENO) < 0)
+        _exit(SETUP_FAILED_EXIT);
+    long max = sysconf(_SC_OPEN_MAX);
+    if (max < 0 || max > 4096)
+        max = 4096;
+    for (int fd = STDERR_FILENO + 1; fd < max; fd++)    /* includes `null` if it got a high number */
+        close(fd);
+}
+
 /* Setup failed after output.log became stderr: say why, then leave. */
 static void die(const char *what)
 {
@@ -48,6 +65,8 @@ void isolate_child(const job_user_t *u, uint32_t job_id, uint32_t time_sec, uint
                    const char *program_src, const char *program_name, char *exec_path, size_t exec_cap,
                    const ckpt_in_t *resume)
 {
+    detach_from_worker();
+
     char dir[64];
     snprintf(dir, sizeof dir, JOB_DIR_FMT, job_id);
 

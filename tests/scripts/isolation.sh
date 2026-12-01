@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Hostile jobs must be contained: an endless loop, a memory hog, a segfault,
-# a job that writes outside its directory, and a fork bomb.
+# a job that writes outside its directory, a fork bomb, and a job that looks for what it
+# inherited from the worker (open descriptors, stdin).
 #
 # The worker has to run as root (it drops to "nobody" for each job), so this
 # uses sudo when it can. Without root the last two checks are skipped, since
@@ -17,7 +18,7 @@ BIN=/tmp/osn_testbin                       # "nobody" must be able to reach the 
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
 
 mkdir -p "$BIN" && chmod 755 "$BIN"
-cp tests/bin/{spin,hog,crash,writer,forker} "$BIN/" && chmod 755 "$BIN"/*
+cp tests/bin/{spin,hog,crash,writer,forker,inherit} "$BIN/" && chmod 755 "$BIN"/*
 
 SUDO=""
 if [ "$(id -u)" = 0 ]; then ROOT=1
@@ -26,7 +27,10 @@ else ROOT=0; echo "note: not root, privilege checks will be skipped"; fi
 
 ./scheduler "$PORT" FIFO -discovery-port "$DPORT" >"$OUT/scheduler.log" 2>&1 &
 sleep 0.3
-$SUDO env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker 127.0.0.1 "$PORT" -cores 8 -ram 4096 -discovery-port "$DPORT" >"$OUT/worker.log" 2>&1 &
+# The worker's stdin is a pipe that stays open and silent, like an admin's terminal; fd 9 is
+# closed for it, so the only things a job could wrongly inherit are the worker's own.
+mkfifo "$OUT/admin"; exec 9<>"$OUT/admin"
+$SUDO env OSN_CACHE_DIR="$OUT/cache-$RANDOM" ./worker 127.0.0.1 "$PORT" -cores 8 -ram 4096 -discovery-port "$DPORT" <&9 9<&- >"$OUT/worker.log" 2>&1 &
 sleep 0.5
 
 J="-cores 1 -ram 512 -time 2 -prio 2"
@@ -35,6 +39,7 @@ J="-cores 1 -ram 512 -time 2 -prio 2"
   echo "submit $BIN/hog $J"       # job 3
   echo "submit $BIN/writer $J"    # job 4
   echo "submit $BIN/forker $J"    # job 5
+  echo "submit $BIN/inherit $J"   # job 6
   sleep 9
   echo "exit" ) | ./client 127.0.0.1 "$PORT" -user iso -discovery-port "$DPORT" >"$OUT/client.log" 2>&1
 
@@ -48,6 +53,7 @@ skip() { echo "skip $1 (needs root)"; }
 check "endless loop stopped"     "Job 1 FAILED. Reason: Wall-clock timeout exceeded (2s limit)"
 check "segfault reported"        "Job 2 FAILED. Reason: Terminated by signal 11 (SIGSEGV - Segmentation Fault)"
 check "memory hog hit its limit" "Job 3 FAILED. Reason: Exited with code 3"
+check "nothing inherited from the worker" "Job 6 COMPLETED"
 if [ "$ROOT" = 1 ]; then
     check "writes outside refused" "Job 4 COMPLETED"
     check "fork bomb limited"      "Job 5 COMPLETED"
