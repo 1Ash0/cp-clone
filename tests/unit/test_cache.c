@@ -4,6 +4,7 @@
 #include "worker.h"
 
 #include <dirent.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,11 @@ static void fresh_cache(uint64_t limit)
 {
     snprintf(dir, sizeof dir, "/tmp/cachetest_XXXXXX");
     CHECK(mkdtemp(dir) != NULL);
+    /* The cache works with the real path of its folder (cache_init_at calls realpath). On macOS
+     * /tmp is a link to /private/tmp, so compare against the resolved name, not the one we made. */
+    char resolved[PATH_MAX];
+    CHECK(realpath(dir, resolved) != NULL && strlen(resolved) < sizeof dir);
+    memcpy(dir, resolved, strlen(resolved) + 1); /* (length checked just above) */
     CHECK(cache_init_at(dir, limit) == 0);
 }
 
