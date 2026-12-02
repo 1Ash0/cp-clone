@@ -93,7 +93,10 @@ apps/
   client/     include/  src/  build/
 tests/
   unit/                 unit tests
-  scripts/              shell scenarios (smoke.sh, cluster.sh, ...)
+  scripts/              shell scenarios (one per feature), plus
+                          sample.sh  replay of sample_test/TEST.md (needs the course's sample_test/ folder)
+                          robust.py  fuzzing, limits, stress (python3, sanitizer build recommended)
+                          soak.sh    long-run stability check
   bin/                  binary files
 .github/                PR template
 ```
