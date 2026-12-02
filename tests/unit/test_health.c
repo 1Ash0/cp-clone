@@ -328,6 +328,41 @@ static void test_suspected_worker_can_drain(void)
     puts("ok  a SUSPECTED worker that asks to drain is alive, and drains");
 }
 
+static void test_grace_is_under_a_second(void)
+{
+    worker_t *w = add_worker(4, 1024); /* last heartbeat at t = 0 */
+
+    s.now_ms = 2400; /* the loop's millisecond clock: a beat is 'missed' 0.5 s after it was due */
+    sched_check_workers(&s, 2);
+    CHECK(w->state == WORKER_ALIVE); /* 2.4 s of silence: a late beat, not a missed one */
+    s.now_ms = 2600;
+    sched_check_workers(&s, 2);
+    CHECK(w->state == WORKER_SUSPECTED && w->missed_heartbeats == 1);
+    s.now_ms = 6400;
+    sched_check_workers(&s, 6);
+    CHECK(w->state == WORKER_SUSPECTED && w->missed_heartbeats == 2);
+    s.now_ms = 6600;
+    sched_check_workers(&s, 6);
+    CHECK(w->state == WORKER_DEAD);
+    s.now_ms = 0;
+    puts("ok  silence is judged in milliseconds: SUSPECTED at 2.5 s, DEAD at 6.5 s");
+}
+
+static void test_a_late_beat_does_not_flap(void)
+{
+    worker_t *w = add_worker(4, 1024);
+    s.now_ms = 2300; /* a beat that is 0.3 s late */
+    sched_check_workers(&s, 2);
+    CHECK(w->state == WORKER_ALIVE);
+    CHECK(heartbeat(w, 2, 0) == 0);
+    CHECK(w->last_heartbeat_ms == 2300);
+    s.now_ms = 4200; /* the next one is on time, measured from the last */
+    sched_check_workers(&s, 4);
+    CHECK(w->state == WORKER_ALIVE);
+    s.now_ms = 0;
+    puts("ok  a beat that is a few hundred milliseconds late never raises a warning");
+}
+
 static void test_bye_without_drain_is_a_loss(void)
 {
     worker_t *w = add_worker(4, 1024);
@@ -342,7 +377,7 @@ int main(void)
 {
     void (*tests[])(void) = {test_drain_stops_new_jobs, test_drain_lets_running_jobs_finish,
                              test_drain_then_bye_is_clean, test_silent_draining_worker_still_dies,
-                             test_suspected_worker_can_drain, test_bye_without_drain_is_a_loss, test_live_figures, test_heartbeat_length_is_checked, test_final_figures, test_ladder, test_heartbeat_revives, test_suspected_gets_no_jobs,
+                             test_suspected_worker_can_drain, test_grace_is_under_a_second, test_a_late_beat_does_not_flap, test_bye_without_drain_is_a_loss, test_live_figures, test_heartbeat_length_is_checked, test_final_figures, test_ladder, test_heartbeat_revives, test_suspected_gets_no_jobs,
                              test_owners_are_warned, test_rescue_and_retry, test_retry_limit,
                              test_only_its_running_jobs, test_rescue_ignores_full_queue};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)

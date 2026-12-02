@@ -12,11 +12,12 @@
 void job_cancel(sched_t *s, job_t *j, const char *requested_by, time_t now)
 {
     const char *was = job_state_str(j->state);
+    bool running = j->state == JOB_RUNNING;
 
     /* A running job is killed on its worker first. The resources go back to the
      * pool now, not when the worker confirms: the spec asks for it at once, and
      * a SIGKILL takes effect in moments. */
-    if (j->state == JOB_RUNNING)
+    if (running)
     {
         worker_t *w = sched_find_worker(s, j->worker_id);
         if (w)
@@ -26,15 +27,15 @@ void job_cancel(sched_t *s, job_t *j, const char *requested_by, time_t now)
                 conn_send(w->conn, MSG_KILL_JOB, 0, &k, sizeof k);
             sched_release_resources(w, j);
         }
-        log_line(SCHED_LOG_TAG, "Job %u RUNNING -> CANCELLED (kill sent to Worker %u, requested by %s)",
-                 j->id, j->worker_id, requested_by);
     }
 
     transfers_drop_job(s, j->id); /* no point finishing sending a program for a cancelled job */
-    if (job_set_state(j, JOB_CANCELLED, now) < 0)
+    if (job_move(j, JOB_CANCELLED, now) < 0)
         return;
-    if (strcmp(was, "RUNNING") != 0)
-        log_line(SCHED_LOG_TAG, "Job %u cancelled (requested by %s)", j->id, requested_by);
+    if (running)
+        log_line(SCHED_LOG_TAG, "Job %u RUNNING -> CANCELLED (kill sent, requested by %s)", j->id, requested_by);
+    else
+        log_line(SCHED_LOG_TAG, "Job %u %s -> CANCELLED (requested by %s)", j->id, was, requested_by);
     sched_event(s, j, EV_JOB_CANCELLED, "[Event] Job %u %s -> CANCELLED (requested by %s).",
                 j->id, was, requested_by);
     sched_job_finished(s, j, now);

@@ -57,12 +57,13 @@ void worker_init(worker_t *w, uint32_t id, uint32_t cores, uint32_t ram_mb,
     w->state_since = now;
     w->registered_at = now;
     w->last_heartbeat = now;
+    w->last_heartbeat_ms = (int64_t)now * 1000;
     w->cores_total = w->cores_free = cores;
     w->ram_total_mb = w->ram_free_mb = ram_mb;
     w->gpu_total = w->gpu_free = gpu;
 }
 
-int worker_set_state(worker_t *w, worker_state_t to, time_t now)
+int worker_set_state_why(worker_t *w, worker_state_t to, time_t now, const char *why)
 {
     if (!worker_transition_valid(w->state, to))
     {
@@ -70,11 +71,19 @@ int worker_set_state(worker_t *w, worker_state_t to, time_t now)
                  w->id, worker_state_str(w->state), worker_state_str(to));
         return -1;
     }
-    log_line(SCHED_LOG_TAG, "Worker %u %s -> %s",
-             w->id, worker_state_str(w->state), worker_state_str(to));
+    log_line(SCHED_LOG_TAG, "Worker %u -> %s (%s)", w->id, worker_state_str(to), why);
     w->state = to;
     w->state_since = now;
     return 0;
+}
+
+int worker_set_state(worker_t *w, worker_state_t to, time_t now)
+{
+    const char *why = to == WORKER_SUSPECTED ? "missed heartbeat"
+                    : to == WORKER_ALIVE     ? "heartbeat received"
+                    : to == WORKER_DRAINING  ? "draining"
+                                             : "gone";
+    return worker_set_state_why(w, to, now, why);
 }
 
 void job_init(job_t *j, uint32_t id, job_state_t initial, time_t now)
@@ -98,7 +107,7 @@ void job_free(job_t *j)
     j->ckpt_size = 0;
 }
 
-int job_set_state(job_t *j, job_state_t to, time_t now)
+int job_move(job_t *j, job_state_t to, time_t now)
 {
     if (!job_transition_valid(j->state, to))
     {
@@ -106,10 +115,17 @@ int job_set_state(job_t *j, job_state_t to, time_t now)
                  j->id, job_state_str(j->state), job_state_str(to));
         return -1;
     }
-    log_line(SCHED_LOG_TAG, "Job %u %s -> %s",
-             j->id, job_state_str(j->state), job_state_str(to));
     j->state = to;
     j->state_since = now;
+    return 0;
+}
+
+int job_set_state(job_t *j, job_state_t to, time_t now)
+{
+    job_state_t from = j->state;
+    if (job_move(j, to, now) < 0)
+        return -1;
+    log_line(SCHED_LOG_TAG, "Job %u %s -> %s", j->id, job_state_str(from), job_state_str(to));
     return 0;
 }
 

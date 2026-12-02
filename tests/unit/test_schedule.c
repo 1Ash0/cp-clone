@@ -110,6 +110,22 @@ static void test_aging(void)
     puts("ok  PRIORITY: aging lifts a long-waiting job");
 }
 
+static void test_aging_is_announced_once_per_step(void)
+{
+    job_t *j = add_prio_job(3, 1, 0); /* no worker: it just waits */
+    sched_pass(&s, 5);
+    CHECK(j->aged_prio == 3);  /* nothing to announce yet */
+    sched_pass(&s, 10);
+    CHECK(j->aged_prio == 2);  /* "Job 1 aged: priority 3 -> 2 after 10s in the queue" */
+    sched_pass(&s, 14);
+    CHECK(j->aged_prio == 2);  /* the same step is not announced twice */
+    sched_pass(&s, 20);
+    CHECK(j->aged_prio == 1);
+    sched_pass(&s, 500);
+    CHECK(j->aged_prio == 1 && j->prio == 3); /* the floor; the stored priority never changes */
+    puts("ok  PRIORITY: each aging step is announced once and the stored priority is kept");
+}
+
 static void test_aging_floor(void)
 {
     add_worker(1, 512);
@@ -293,7 +309,8 @@ int main(void)
     teardown();
 
     void (*priority_tests[])(void) = {test_priority_order, test_same_priority_older_first,
-                                      test_aging, test_aging_floor, test_priority_moves_on};
+                                      test_aging, test_aging_is_announced_once_per_step, test_aging_floor,
+                                      test_priority_moves_on};
     for (size_t i = 0; i < sizeof priority_tests / sizeof priority_tests[0]; i++)
     {
         setup(ALGO_PRIORITY); /* each test starts from an empty cluster */

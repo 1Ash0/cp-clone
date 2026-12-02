@@ -158,6 +158,7 @@ static worker_t *add_worker(sched_t *s, uint32_t cores, uint32_t ram_mb,
     if (!w)
         return NULL;
     worker_init(w, s->next_worker_id++, cores, ram_mb, gpu, now);
+    w->last_heartbeat_ms = sched_clock_ms(s, now);
     s->workers[s->nworkers++] = w;
     return w;
 }
@@ -233,12 +234,14 @@ static int handle_login(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         return -1;
     }
 
-    /* The name arrives as a fixed 32-byte field, so terminate it ourselves. */
+    /* The name arrives as a fixed 32-byte field. A name with no terminator inside it is 32
+     * characters or more: too long, not "31 characters and then cut off". */
     char name[MAX_USERNAME];
     memcpy(name, payload, sizeof name);
+    bool terminated = memchr(name, '\0', sizeof name) != NULL;
     name[MAX_USERNAME - 1] = '\0';
 
-    if (!username_valid(name))
+    if (!terminated || !username_valid(name))
     {
         log_line(SCHED_LOG_TAG, "%s: rejected username", c->peer_str);
         resp.err = ERR_BAD_USERNAME;
@@ -359,15 +362,21 @@ static int dispatch(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
  * fault-tolerance step will move the worker's jobs from here. */
 static void on_disconnect(sched_t *s, conn_t *c, time_t now)
 {
+    (void)now;
     logs_drop_conn(s, c); /* it can no longer follow anything */
     transfers_drop_conn(s, c); /* and nothing more is sent to it */
     if (c->role == ROLE_WORKER)
     {
-        /* A dropped socket is as good as missed heartbeats: the worker is gone
-         * (a returning worker registers as a new one). */
+        /* A dropped socket means the worker stopped talking, exactly like missed heartbeats, so
+         * it goes down the same ladder (SUSPECTED after one missed beat, DEAD after three) and
+         * its owners see the same warnings. Meanwhile it has no connection, so no job is sent to
+         * it. (A returning worker registers as a new one.) */
         worker_t *w = sched_find_worker(s, c->worker_id);
-        if (w)
-            sched_worker_lost(s, w, "connection lost", now);
+        if (w && w->state != WORKER_DEAD && w->conn == c)
+        {
+            w->conn = NULL;
+            log_line(SCHED_LOG_TAG, "Worker %u: connection lost, waiting for the missed-heartbeat timeout", w->id);
+        }
     }
 }
 
@@ -473,6 +482,13 @@ static void sched_tick(sched_t *s, time_t now)
     sched_pass(s, now);          /* ...and can be placed in this very tick */
 }
 
+static int64_t monotonic_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
 /* poll() slots before the connections: 0 = TCP listen socket, 1 = UDP discovery. */
 #define FIXED_SLOTS 2
 
@@ -514,7 +530,7 @@ void sched_run(sched_t *s)
             pfds[i + FIXED_SLOTS].revents = 0;
         }
 
-        int n = poll(pfds, (nfds_t)need, SCHED_TICK_SEC * 1000);
+        int n = poll(pfds, (nfds_t)need, SCHED_POLL_MS);
         if (n < 0)
         {
             if (errno == EINTR)
@@ -523,6 +539,7 @@ void sched_run(sched_t *s)
             break;
         }
         time_t now = time(NULL);
+        s->now_ms = monotonic_ms();
 
         if (n > 0)
         {
@@ -554,6 +571,10 @@ void sched_run(sched_t *s)
 
         sweep_dead(s, now);
 
+        /* Worker health is looked at on every wake-up (4 times a second when idle), so a silent
+         * worker is noticed within a fraction of a second of its deadline; the rest of the
+         * tick (cron, a scheduling pass) runs once a second. */
+        sched_check_workers(s, now);
         if (now - s->last_tick >= SCHED_TICK_SEC)
         {
             s->last_tick = now;

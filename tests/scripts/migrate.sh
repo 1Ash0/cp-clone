@@ -51,14 +51,14 @@ sleep 4                                               # it counts and saves chec
 check "someone else's job is refused" "$OUT/other.log" "belongs to someone else"
 
 echo "migrate 1" >&3
-wait_for "$OUT/client.log" "Job 1 (attempt 2) RUNNING on Worker 1002" 12
+wait_for "$OUT/client.log" "Job 1 RUNNING on Worker 1002" 12
 check "the owner is told where it resumes from" "$OUT/client.log" "Migrating Job 1 off Worker 1001. It will resume from checkpoint #[0-9]*."
 check "the worker sent SIGTERM first"           "$OUT/worker1.log" "Job 1: moving to another worker: SIGTERM now"
 check "the job saved and stopped by itself (no SIGKILL needed)" "$OUT/worker1.log" "Job 1 finished: Moved to another worker"
 if grep -q "still running 2 s after SIGTERM" "$OUT/worker1.log"; then echo "FAIL the job needed SIGKILL"; fail=1
 else echo "ok   no SIGKILL was needed"; fi
 check "it went back to QUEUED, resuming from a checkpoint" "$OUT/client.log" "Job 1 stopped on Worker 1001 and moved back to QUEUED; it resumes from checkpoint #[0-9]*."
-check "and runs on the other worker"            "$OUT/client.log" "Job 1 (attempt 2) RUNNING on Worker 1002"
+check "and runs on the other worker"            "$OUT/client.log" "Job 1 RUNNING on Worker 1002"
 check "the new worker got the checkpoint first" "$OUT/worker2.log" "Job 1: received its checkpoint #[0-9]*"
 
 sleep 2

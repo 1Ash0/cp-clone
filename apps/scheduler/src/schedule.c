@@ -223,7 +223,13 @@ static void assign(sched_t *s, job_t *j, worker_t *w, const choice_t *choice, ti
                  j->id, j->ckpt_number, j->ckpt_size, w->id);
     }
     if (program_fd >= 0)
+    {
         transfer_begin(s, w, j, program_fd); /* the chunks follow, as the connection allows */
+        /* Start sending right away. A program of up to 1 MiB is then completely queued (and the
+         * worker's cache remembered) before the next job of this pass is placed, so a second job
+         * for the same program, submitted right behind the first, sends only the hash. */
+        transfers_pump(s);
+    }
 }
 
 /* PRIORITY only: every AGING_INTERVAL_SEC spent QUEUED improves the
@@ -233,6 +239,23 @@ static uint8_t effective_prio(const job_t *j, time_t now)
     long steps = (long)((now - j->state_since) / AGING_INTERVAL_SEC);
     long eff = (long)j->prio - steps;
     return eff < 1 ? 1 : (uint8_t)eff;
+}
+
+/* Say so in the log when waiting has improved a job's priority ("Job 7 aged: priority 3 -> 2 ...").
+ * Each step is announced once; a job that goes back to the queue starts a new wait. */
+static void note_aging(job_t *j, uint8_t effective, time_t now)
+{
+    if (j->aged_prio == 0 || j->aged_since != j->state_since)
+    {
+        j->aged_since = j->state_since;
+        j->aged_prio = j->prio;
+    }
+    if (effective < j->aged_prio)
+    {
+        log_line(SCHED_LOG_TAG, "Job %u aged: priority %u -> %u after %lds in the queue", j->id, j->aged_prio,
+                 effective, (long)(now - j->state_since));
+        j->aged_prio = effective;
+    }
 }
 
 /* A queued job together with the rank it is sorted by. */
@@ -271,8 +294,15 @@ static job_t **order_queue(const sched_t *s, time_t now, size_t *count)
     for (size_t i = 0; i < s->njobs; i++)
     {
         job_t *j = s->jobs[i];
-        if (j->state == JOB_QUEUED)
-            list[n++] = (entry_t){j, s->algo == ALGO_PRIORITY ? effective_prio(j, now) : 0};
+        if (j->state != JOB_QUEUED)
+            continue;
+        uint8_t rank = 0;
+        if (s->algo == ALGO_PRIORITY)
+        {
+            rank = effective_prio(j, now);
+            note_aging(j, rank, now);
+        }
+        list[n++] = (entry_t){j, rank};
     }
     qsort(list, n, sizeof *list, by_order);
 

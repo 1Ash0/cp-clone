@@ -12,7 +12,9 @@ static void test_a_program_is_sent_in_chunks(void)
     job_t *j = program_job(path, 300 * 1000); /* about 300 KB: five chunks */
 
     sched_pass(&s, 1);
-    CHECK(j->state == JOB_RUNNING && s.ntransfers == 1);
+    /* The program is queued as the job is assigned (5 chunks fit in the first visit), so the
+     * scheduler already knows this worker has it. */
+    CHECK(j->state == JOB_RUNNING && s.ntransfers == 0 && worker_has_hash(w, j->hash));
 
     received_t r;
     memset(&r, 0, sizeof r);
@@ -28,6 +30,30 @@ static void test_a_program_is_sent_in_chunks(void)
     CHECK(strcmp(hex, j->hash) == 0); /* what arrived is what was announced */
     unlink(path);
     puts("ok  transfer: ASSIGN_JOB announces the file, chunks carry it, the last one is marked");
+}
+
+static void test_a_second_job_right_behind_sends_only_the_hash(void)
+{
+    worker_t *w = add_worker(4, 512);
+    char path[64];
+    job_t *first = program_job(path, 50 * 1000);
+    job_t *second = add_job(1, 100); /* the same program, submitted at once */
+    snprintf(second->command, sizeof second->command, "%s", path);
+    memcpy(second->hash, first->hash, sizeof second->hash);
+    second->file_size = first->file_size;
+    second->has_file = true;
+
+    sched_pass(&s, 1); /* both are placed in this one pass */
+    CHECK(first->state == JOB_RUNNING && second->state == JOB_RUNNING && s.ntransfers == 0);
+
+    received_t r;
+    memset(&r, 0, sizeof r);
+    conn_flush(w->conn);
+    take(peer, &r);
+    CHECK(r.assigns == 2 && r.chunks == 1 && r.lasts == 1);   /* the file once ... */
+    CHECK(r.assign.binary_mode == BIN_CACHED);                /* ... and only its hash for the second job */
+    unlink(path);
+    puts("ok  transfer: a second job for the same program, right behind the first, sends only the hash");
 }
 
 static void test_a_file_that_is_an_exact_multiple_of_a_chunk(void)
@@ -125,7 +151,8 @@ static void test_a_dead_connection_ends_its_transfers(void)
 
 int main(void)
 {
-    void (*tests[])(void) = {test_a_program_is_sent_in_chunks, test_a_file_that_is_an_exact_multiple_of_a_chunk,
+    void (*tests[])(void) = {test_a_program_is_sent_in_chunks, test_a_second_job_right_behind_sends_only_the_hash,
+                             test_a_file_that_is_an_exact_multiple_of_a_chunk,
                              test_backpressure, test_cancelling_stops_the_transfer,
                              test_a_vanished_file_runs_by_path, test_a_dead_connection_ends_its_transfers};
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)

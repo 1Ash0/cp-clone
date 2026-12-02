@@ -44,6 +44,7 @@ typedef struct worker
 
     /* heartbeat bookkeeping (filled in by the fault-tolerance step) */
     time_t last_heartbeat;
+    int64_t last_heartbeat_ms; /* the same moment with sub-second precision (see sched_clock_ms) */
     uint8_t missed_heartbeats;
     uint8_t cpu_load_pct;
     uint16_t running_jobs;
@@ -91,6 +92,9 @@ typedef struct job
     uint8_t prio; /* 1..3 */
     uint8_t preemptible;
     uint32_t group_id; /* 0 = none */
+
+    uint8_t aged_prio;  /* PRIORITY aging: the effective priority already announced in the log */
+    time_t aged_since;  /* the state_since that aged_prio belongs to (a new wait starts afresh) */
 
     uint8_t attempt;         /* which run this is, 1-based: it names the run on the wire and in events */
     uint8_t charged;         /* runs that count against MAX_ATTEMPTS: preemption and migration give theirs back */
@@ -140,12 +144,16 @@ void worker_free(worker_t *w);                                      /* its hash 
 void worker_init(worker_t *w, uint32_t id, uint32_t cores, uint32_t ram_mb,
                  uint32_t gpu, time_t now);
 
-/* Validate, apply, log "[SCHEDULER] Worker 1001 ALIVE -> SUSPECTED".
+/* Validate, apply, log "[SCHEDULER] Worker 1001 -> SUSPECTED (missed heartbeat)".
  * Returns 0 on success. An invalid transition is logged, leaves the state
- * untouched and returns -1. */
+ * untouched and returns -1. The second form says why; the first uses a stock reason. */
 int worker_set_state(worker_t *w, worker_state_t to, time_t now);
+int worker_set_state_why(worker_t *w, worker_state_t to, time_t now, const char *why);
 
 /* `initial` must be JOB_QUEUED or JOB_WAITING (creation is not a transition). */
 void job_init(job_t *j, uint32_t id, job_state_t initial, time_t now);
 void job_free(job_t *j); /* releases j->deps */
 int job_set_state(job_t *j, job_state_t to, time_t now);
+/* The same check and change, but silent: for the places that log one line for several steps
+ * ("Job 2 RUNNING -> LOST -> QUEUED"). */
+int job_move(job_t *j, job_state_t to, time_t now);

@@ -3,7 +3,7 @@
 #   mdot runs a long preemptible job (job 1, priority 3, all 4 cores)
 #   lordz submits a priority 1 job (job 2, 2 cores): mdot's job is killed on the worker,
 #   lordz's job starts, and mdot's job goes back to the queue (not FAILED, no attempt lost)
-#   when lordz's job is done, mdot's job runs again (as run 2)
+#   when lordz's job is done, mdot's job runs again (still attempt 1: preemption is not an attempt)
 # A job that is not preemptible is left alone.
 #
 #   make && make tests && bash tests/scripts/preempt.sh
@@ -44,7 +44,7 @@ check "the worker kills it as asked"            "$OUT/worker.log" "Job 1: killin
 check "and reports it as preempted"             "$OUT/worker.log" "Job 1 finished: Preempted by a priority 1 job"
 check "the priority 1 job runs"                 "$OUT/lordz.log"  "Job 2 RUNNING on Worker 1001"
 check "and completes"                           "$OUT/lordz.log"  "Job 2 COMPLETED successfully"
-check "the victim runs again (run 2)"           "$OUT/mdot.log"   "Job 1 (attempt 2) RUNNING on Worker 1001"
+check "the victim runs again"                  "$OUT/mdot.log"   "Job 1 RUNNING on Worker 1001"
 if grep -q "Job 1 FAILED" "$OUT/mdot.log"; then echo "FAIL the preempted job was treated as a failure"; fail=1
 else echo "ok   a preemption is not a failure"; fi
 check "the victim is RUNNING again at the end"  "$OUT/mdot.log"   "\[Job 1\] Status: RUNNING"

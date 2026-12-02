@@ -31,6 +31,8 @@
 /* worker: no HEARTBEAT_ACK for
    this long => scheduler lost */
 #define SCHED_TICK_SEC 1             // Section 4A: min 1 pass/sec
+#define SCHED_POLL_MS 250            // how often the scheduler loop wakes up when idle (worker health is checked each time)
+#define HEARTBEAT_GRACE_MS 500       // a heartbeat is "missed" only this long after it was due: absorbs scheduling jitter
 #define CRON_TICK_SEC 1              // Section 12
 #define OUTPUT_POLL_MS 500           // Section 5B
 #define CHECKPOINT_POLL_MS 500       // Section 14

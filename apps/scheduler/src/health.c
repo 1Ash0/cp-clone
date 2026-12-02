@@ -8,8 +8,6 @@
 #include "log.h"
 #include "logs.h"
 
-#define HEARTBEAT_SLACK_SEC 1
-
 /* Is this job running on that worker right now? */
 static bool runs_on(const job_t *j, const worker_t *w)
 {
@@ -73,6 +71,7 @@ int handle_heartbeat(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
         return -1; /* declared dead already: closing makes it register as a new worker */
 
     w->last_heartbeat = now;
+    w->last_heartbeat_ms = sched_clock_ms(s, now);
     w->missed_heartbeats = 0;
     w->cpu_load_pct = hb.cpu_load_pct;
     record_telemetry(s, w, payload + sizeof hb, ntohs(hb.n_jobs));
@@ -126,7 +125,7 @@ int handle_bye(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     {
         /* A drained worker leaving is not a failure: no warnings, nothing to rescue. */
         log_line(SCHED_LOG_TAG, "Worker %u finished draining and left", w->id);
-        worker_set_state(w, WORKER_DEAD, now);
+        worker_set_state_why(w, WORKER_DEAD, now, "drained and left");
         w->conn = NULL;
         c->dead = true;
         return 0;
@@ -143,12 +142,13 @@ void sched_check_workers(sched_t *s, time_t now)
         if (w->state == WORKER_DEAD)
             continue;
 
-        /* A heartbeat is "missed" only after a little slack. The clock counts whole
-         * seconds and we look once a second, so a silence of N s can really be just
-         * N-1 s: without the slack a healthy worker (one beat every 2 s, a little
-         * jitter) would flap to SUSPECTED and back all day. */
-        long silent = now - w->last_heartbeat;
-        long missed = silent > HEARTBEAT_SLACK_SEC ? (silent - HEARTBEAT_SLACK_SEC) / HEARTBEAT_INTERVAL_SEC : 0;
+        /* A beat is due every 2 s, and it counts as "missed" only HEARTBEAT_GRACE_MS after it was
+         * due: a worker's timer, the network and our own loop all jitter by a few tens of
+         * milliseconds, and without the grace a healthy worker would flap SUSPECTED and back.
+         * So: 1 missed beat (SUSPECTED) after 2.5 s of silence, 3 missed (DEAD) after 6.5 s. */
+        int64_t silent_ms = sched_clock_ms(s, now) - w->last_heartbeat_ms;
+        int64_t interval_ms = (int64_t)HEARTBEAT_INTERVAL_SEC * 1000;
+        long missed = silent_ms > HEARTBEAT_GRACE_MS ? (long)((silent_ms - HEARTBEAT_GRACE_MS) / interval_ms) : 0;
         w->missed_heartbeats = missed > 255 ? 255 : (uint8_t)missed;
 
         if (missed >= HEARTBEAT_MISS_DEAD)
@@ -162,7 +162,7 @@ void sched_check_workers(sched_t *s, time_t now)
             char text[MAX_TEXT];
             snprintf(text, sizeof text, "[Event] WARNING: Worker %u SUSPECTED (missed heartbeat).", w->id);
             warn_owners(s, w, EV_WORKER_SUSPECTED, text);
-            worker_set_state(w, WORKER_SUSPECTED, now);
+            worker_set_state_why(w, WORKER_SUSPECTED, now, "missed heartbeat");
         }
     }
 }
@@ -178,19 +178,21 @@ static void rescue_jobs(sched_t *s, const worker_t *w, time_t now)
         if (!runs_on(j, w))
             continue;
 
-        uint8_t attempt = j->attempt; /* the run that was lost, for the message */
-        job_set_state(j, JOB_LOST, now);
+        uint8_t attempt = j->charged; /* the attempt that was lost, for the message */
+        job_move(j, JOB_LOST, now);
 
         if (j->charged < MAX_ATTEMPTS)
         {
-            job_set_state(j, JOB_QUEUED, now);
+            job_move(j, JOB_QUEUED, now);
+            log_line(SCHED_LOG_TAG, "Job %u RUNNING -> LOST -> QUEUED", j->id);
             sched_event(s, j, EV_JOB_REQUEUED, "[Event] Job %u (attempt %u) moved back to QUEUED.",
                         j->id, attempt);
             j->worker_id = 0; /* not placed anywhere any more */
         }
         else
         {
-            job_set_state(j, JOB_FAILED_PERMANENT, now);
+            job_move(j, JOB_FAILED_PERMANENT, now);
+            log_line(SCHED_LOG_TAG, "Job %u RUNNING -> LOST -> FAILED_PERMANENT", j->id);
             snprintf(j->reason, sizeof j->reason, "The worker died on each of %u attempts", j->charged);
             sched_event(s, j, EV_JOB_FAILED_PERMANENT,
                         "[Event] Job %u FAILED_PERMANENT after %u attempts. Reason: %s.",
@@ -204,17 +206,19 @@ void sched_worker_lost(sched_t *s, worker_t *w, const char *why, time_t now)
 {
     if (w->state == WORKER_DEAD)
         return;
-    log_line(SCHED_LOG_TAG, "Worker %u declared DEAD (%s)", w->id, why);
-
     /* Owners hear about it while their jobs still show as running there. */
     char text[MAX_TEXT];
     snprintf(text, sizeof text, "[Event] WARNING: Worker %u DEAD.", w->id);
     warn_owners(s, w, EV_WORKER_DEAD, text);
 
-    /* The state machine has no ALIVE -> DEAD edge: go through SUSPECTED. */
+    /* The state machine has no ALIVE -> DEAD edge: go through SUSPECTED (quietly: the one
+     * line that matters is the DEAD one, with the reason). */
     if (w->state == WORKER_ALIVE)
-        worker_set_state(w, WORKER_SUSPECTED, now);
-    worker_set_state(w, WORKER_DEAD, now);
+    {
+        w->state = WORKER_SUSPECTED;
+        w->state_since = now;
+    }
+    worker_set_state_why(w, WORKER_DEAD, now, why);
 
     if (w->conn)
     {

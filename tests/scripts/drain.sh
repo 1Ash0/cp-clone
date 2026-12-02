@@ -53,13 +53,13 @@ wait "$W1" 2>/dev/null; rc1=$?
 if [ "$rc1" = 0 ]; then ok "the drained worker exited with status 0"; else bad "worker 1001 exited with status $rc1"; fi
 check "it announced the drain"                  "$OUT/w1.log" "Draining initiated locally."
 check "and waited for its job"                  "$OUT/w1.log" "Waiting for 1 running job(s) to finish"
-check "the scheduler marked it DRAINING"        "$OUT/scheduler.log" "Worker 1001 ALIVE -> DRAINING"
+check "the scheduler marked it DRAINING"        "$OUT/scheduler.log" "Worker 1001 -> DRAINING"
 check "and acknowledged it"                     "$OUT/w1.log" "The scheduler knows: no new jobs will come."
 check "its job finished normally"               "$OUT/client.log" "Job 1 COMPLETED successfully"
 check "the new job went to the other worker"    "$OUT/client.log" "Job 2 RUNNING on Worker 1002"
 check "the drain completed after the job"       "$OUT/w1.log" "Drain complete (0 active jobs). Exiting gracefully."
 check "the scheduler saw a clean departure"     "$OUT/scheduler.log" "Worker 1001 finished draining and left"
-if grep -q -e 'WARNING\|moved back to QUEUED\|declared DEAD' "$OUT/client.log" "$OUT/scheduler.log"; then
+if grep -q -e 'WARNING\|moved back to QUEUED\|missed heartbeats\|connection lost' "$OUT/client.log" "$OUT/scheduler.log"; then
     bad "a drained worker leaving was treated as a failure"
 else ok "no warnings, nothing rescued"; fi
 check "nodes no longer lists it, 1002 remains"   "$OUT/client.log" "1002 .*ALIVE"

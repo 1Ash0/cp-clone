@@ -82,6 +82,7 @@ typedef struct sched
 
     uint64_t next_conn_serial;
     time_t last_tick;
+    int64_t now_ms; /* the loop's clock in milliseconds (monotonic); 0 in unit tests, which pass whole seconds */
     volatile sig_atomic_t stop;
 } sched_t;
 
@@ -109,3 +110,10 @@ void sched_shutdown(sched_t *s);
 void sched_install_signals(sched_t *s);
 
 worker_t *sched_find_worker(sched_t *s, uint32_t id);
+
+/* "Now" in milliseconds for heartbeat bookkeeping: the loop's monotonic clock, or (in tests,
+ * which drive time by hand) the whole-second `now` they pass. */
+static inline int64_t sched_clock_ms(const sched_t *s, time_t now)
+{
+    return s->now_ms ? s->now_ms : (int64_t)now * 1000;
+}

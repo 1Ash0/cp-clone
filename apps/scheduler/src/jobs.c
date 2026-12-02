@@ -353,9 +353,9 @@ int handle_job_started(sched_t *s, conn_t *c, const msg_hdr_t *hdr,
     j->started = true;
     log_line(SCHED_LOG_TAG, "Job %u running on worker %u (pid %u)",
              j->id, j->worker_id, ntohl(m.pid));
-    if (j->attempt > 1) /* a retry says so; the first run does not */
+    if (j->charged > 1) /* a retry says so (the attempts used, not the runs: a preemption or a migration is no attempt) */
         sched_event(s, j, EV_JOB_RUNNING, "[Event] Job %u (attempt %u) RUNNING on Worker %u.",
-                    j->id, j->attempt, j->worker_id);
+                    j->id, j->charged, j->worker_id);
     else
         sched_event(s, j, EV_JOB_RUNNING, "[Event] Job %u RUNNING on Worker %u.",
                     j->id, j->worker_id);
