@@ -13,6 +13,13 @@
 #define TICK_MAX_CHUNKS   16          /* output forwarded per job per tick */
 #define FINAL_MAX_CHUNKS  (1 << 30)   /* once the job is over: send everything */
 
+long long monotonic_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user)
 {
     memset(w, 0, sizeof *w);
@@ -135,7 +142,7 @@ void job_start(worker_ctx_t *w, const assign_job_t *a, const char *program_path,
 
     w->jobs[w->njobs++] = (running_job_t){
         .job_id = id, .attempt = a->attempt, .pid = pid,
-        .deadline = time(NULL) + secs, .time_sec = secs, .ram_mb = ram,
+        .deadline_ms = monotonic_ms() + (long long)secs * 1000, .time_sec = secs, .ram_mb = ram,
         .ckpt_number = resume ? resume->number : 0,     /* new checkpoints carry on from its number */
     };
     if (program_path) {                                 /* it runs from a cached program: keep that program safe */
@@ -197,12 +204,31 @@ void job_kill(worker_ctx_t *w, uint32_t job_id, uint8_t reason)
     log_line(w->tag, "Job %u: asked to kill it, but it is not running here (finished already?)", job_id);
 }
 
+/* Has the job used up its -ram? (see jobs_tick) Not judged in its first second: until it has
+ * exec'd, the child is still a copy of the worker, whose memory is not the job's. */
+static bool memory_exhausted(const running_job_t *j, long long now_ms)
+{
+    long long started_ms = j->deadline_ms - (long long)j->time_sec * 1000;
+    if (now_ms - started_ms < 1000)
+        return false;
+    uint64_t limit = (uint64_t)j->ram_mb << 20;
+    if (j->sample.ram_bytes > limit)
+        return true;
+#ifdef __linux__
+    /* The address space is capped at exactly `limit`, so a job that is 85% of the way there is
+     * about to have every allocation refused. (vsize is 0 if it could not be read.) */
+    if (j->sample.vsize_bytes && j->sample.vsize_bytes >= limit / 100 * 85)
+        return true;
+#endif
+    return false;
+}
+
 /* Called every tick: look inside each job (its figures go out with the next
-   heartbeat), enforce the wall-clock limit (and, on macOS, the memory limit),
+   heartbeat), enforce the wall-clock limit and the memory limit,
    forward fresh output. */
 void jobs_tick(worker_ctx_t *w)
 {
-    time_t now = time(NULL);
+    long long now_ms = monotonic_ms();
     for (size_t i = 0; i < w->njobs; i++) {
         running_job_t *j = &w->jobs[i];
         proc_sample_t sm;
@@ -224,20 +250,22 @@ void jobs_tick(worker_ctx_t *w)
             }
         }
 
-        if (!j->timed_out && now >= j->deadline) {
+        if (!j->timed_out && now_ms >= j->deadline_ms) {
             log_line(w->tag, "Job %u reached its %us time limit, killing it", j->job_id, j->time_sec);
             j->timed_out = true;
             kill(-j->pid, SIGKILL);                     /* the whole group, not just the first process */
         }
-#ifdef __APPLE__
-        /* macOS ignores RLIMIT_AS, so -ram is enforced by watching what the job really holds. */
-        if (!j->timed_out && !j->over_memory && j->have_sample &&
-            j->sample.ram_bytes > ((uint64_t)j->ram_mb << 20)) {
-            log_line(w->tag, "Job %u is using more than its %uMB, killing it", j->job_id, j->ram_mb);
+        /* The -ram limit. RLIMIT_AS (set in isolate_child) stops a job from ever holding more than
+         * its limit, but all that does to a leaking program is make malloc() fail: a job that
+         * ignores the failure would just sit there until its time ran out, and macOS ignores
+         * RLIMIT_AS altogether. So the worker also watches: a job whose resident memory exceeds
+         * -ram, or (Linux) whose address space has grown to the brink of the limit and can no
+         * longer allocate, is killed and reported as "Memory limit exceeded". */
+        if (!j->timed_out && !j->over_memory && j->have_sample && memory_exhausted(j, now_ms)) {
+            log_line(w->tag, "Job %u is using up its %uMB, killing it", j->job_id, j->ram_mb);
             j->over_memory = true;
             kill(-j->pid, SIGKILL);
         }
-#endif
         job_output_flush(w, j, TICK_MAX_CHUNKS);
         job_checkpoint_poll(w, j);                      /* did it save its progress? */
     }

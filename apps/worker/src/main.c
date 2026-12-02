@@ -28,9 +28,11 @@ int main(int argc, char **argv)
             log_line("WORKER", "Drain requested and no jobs to finish. Exiting.");
             return 0;
         }
+        if (stop_signalled)                      /* told to stop while there was no scheduler */
+            return 0;
         session_result_t result = worker_session(&cfg, &user);
-        if (result == SESSION_DRAINED)
-            return 0;                            /* drained and said goodbye: the worker is done */
+        if (result == SESSION_DRAINED || result == SESSION_STOPPED)
+            return 0;                            /* drained and said goodbye, or told to stop: the worker is done */
         if (result == SESSION_LOST) {
             registered_once = 1;
             log_line("WORKER", "Looking for the scheduler again, to register as a new worker...");

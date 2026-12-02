@@ -7,9 +7,9 @@
 
 /* Read one message from the scheduler. 0 = keep going, -1 = connection gone.
    (*heard is set to `now` first, so any message counts as a sign of life.) */
-static int on_message(worker_ctx_t *w, time_t now, time_t *heard)
+static int on_message(worker_ctx_t *w, long long now_ms, long long *heard_ms)
 {
-    *heard = now;
+    *heard_ms = now_ms;
     msg_hdr_t hdr;
     uint8_t buf[BINARY_CHUNK_SIZE + 64];                /* a program arrives in chunks of up to 64 KB */
     if (recv_msg(w->fd, &hdr, buf, sizeof buf) < 0)
@@ -101,33 +101,46 @@ loop_result_t worker_loop(worker_ctx_t *w)
        /dev/null) it is dropped from the set: end of input is not a request to drain. */
     struct pollfd pf[2] = { { .fd = w->fd, .events = POLLIN },
                             { .fd = STDIN_FILENO, .events = POLLIN } };
-    time_t last_beat = 0;                   /* 0: the first heartbeat goes out at once */
-    time_t last_heard = time(NULL);         /* last time the scheduler said anything */
+    /* Heartbeats follow an absolute schedule on the monotonic clock (one every 2 s, the first at
+       once), not "2 whole seconds after the last one": that would stretch the gap to 2.5 s now
+       and then and make the scheduler suspect a perfectly healthy worker. */
+    long long next_beat = monotonic_ms();
+    long long last_heard = monotonic_ms();  /* last time the scheduler said anything */
 
     for (;;) {
-        int n = poll(pf, 2, OUTPUT_POLL_MS);
-        time_t now = time(NULL);
+        long long wait = next_beat - monotonic_ms();    /* wake up in time for the next heartbeat */
+        if (wait > OUTPUT_POLL_MS) wait = OUTPUT_POLL_MS;
+        if (wait < 0) wait = 0;
+        int n = poll(pf, 2, (int)wait);
+        long long now = monotonic_ms();
         if (n > 0 && (pf[0].revents & (POLLIN | POLLHUP | POLLERR)) && on_message(w, now, &last_heard) < 0)
             return LOOP_CONNECTION_ENDED;
         if (n > 0 && pf[1].fd >= 0 && (pf[1].revents & (POLLIN | POLLHUP)) && on_stdin(w) < 0)
             pf[1].fd = -1;
 
+        if (stop_signalled) {                   /* SIGTERM / SIGHUP: no waiting for jobs */
+            log_line(w->tag, "Told to stop: killing the running jobs and leaving.");
+            return LOOP_STOPPED;
+        }
         if (drain_signalled && !w->draining)    /* Ctrl+C: handled exactly like `drain` */
             start_drain(w);
 
         /* A scheduler that stops answering (frozen, unplugged) never closes the
            socket. Every heartbeat is acknowledged, so silence for as long as the
            scheduler needs to declare us dead means the connection is useless. */
-        if (now - last_heard >= SCHED_SILENCE_TIMEOUT_SEC) {
+        now = monotonic_ms();
+        if (now - last_heard >= SCHED_SILENCE_TIMEOUT_SEC * 1000LL) {
             log_line(w->tag, "No word from the scheduler for %d s, assuming it is gone.",
                      SCHED_SILENCE_TIMEOUT_SEC);
             return LOOP_CONNECTION_ENDED;
         }
 
-        if (now - last_beat >= HEARTBEAT_INTERVAL_SEC) {
+        if (now >= next_beat) {
             if (send_heartbeat(w) < 0)
                 return LOOP_CONNECTION_ENDED;
-            last_beat = now;
+            next_beat += HEARTBEAT_INTERVAL_SEC * 1000LL;
+            if (next_beat <= now)                       /* we fell far behind (a stall): start the rhythm afresh */
+                next_beat = now + HEARTBEAT_INTERVAL_SEC * 1000LL;
         }
 
         jobs_tick(w);

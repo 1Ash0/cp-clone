@@ -57,6 +57,7 @@ int proc_sample(pid_t pid, proc_sample_t *out)
     if (n != 2)
         return -1;
     out->ram_bytes = (uint64_t)resident * (uint64_t)sysconf(_SC_PAGESIZE);
+    out->vsize_bytes = (uint64_t)size * (uint64_t)sysconf(_SC_PAGESIZE);
     return 0;
 }
 #elif defined(__APPLE__)
@@ -74,6 +75,7 @@ int proc_sample(pid_t pid, proc_sample_t *out)
     uint64_t ns = (ti.pti_total_user + ti.pti_total_system) * tb.numer / tb.denom;
 
     out->ram_bytes = ti.pti_resident_size;
+    out->vsize_bytes = 0; /* macOS: the address space is huge by design, only resident memory counts */
     out->page_faults = (uint64_t)ti.pti_faults;
     out->cpu_ms = ns / 1000000;
     return 0;

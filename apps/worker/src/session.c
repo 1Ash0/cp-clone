@@ -64,10 +64,18 @@ session_result_t worker_session(const worker_cfg_t *cfg, const job_user_t *user)
              wid, caps.cores, caps.ram_mb, caps.gpus);
     log_line(ctx.tag, "Heartbeat active. Waiting for jobs...");
 
-    if (worker_loop(&ctx) == LOOP_DRAINED) {             /* a clean exit: nothing left to kill or rescue */
+    loop_result_t how = worker_loop(&ctx);
+    if (how == LOOP_DRAINED) {                           /* a clean exit: nothing left to kill or rescue */
         ctx_free(&ctx);
         close_politely(fd);
         return SESSION_DRAINED;
+    }
+    if (how == LOOP_STOPPED) {                           /* kill the jobs, then close: the scheduler sees silence, as it would for any lost worker */
+        int stopped = jobs_kill_all(&ctx);
+        log_line(ctx.tag, "Stopped. Killed %d running job(s).", stopped);
+        ctx_free(&ctx);
+        close(fd);
+        return SESSION_STOPPED;
     }
     log_line(ctx.tag, "Scheduler connection ended.");
 

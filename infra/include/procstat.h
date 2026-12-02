@@ -12,6 +12,7 @@
 typedef struct
 {
     uint64_t ram_bytes;   /* memory it holds in RAM right now */
+    uint64_t vsize_bytes; /* its whole address space (Linux; 0 where it is not read) */
     uint64_t page_faults; /* minor + major, since it started */
     uint64_t cpu_ms;      /* user + system CPU time so far */
 } proc_sample_t;

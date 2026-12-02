@@ -61,7 +61,7 @@ typedef struct {
     uint32_t job_id;
     uint8_t  attempt;
     pid_t    pid;
-    time_t   deadline;   /* wall-clock moment we kill it */
+    long long deadline_ms; /* wall-clock moment we kill it (CLOCK_MONOTONIC, milliseconds) */
     uint32_t time_sec;   /* the limit itself, for messages */
     bool     timed_out;  /* we already sent the SIGKILL */
     uint8_t  kill_reason;/* kill_reason_t if the scheduler told us to kill it, 0 if not */
@@ -69,7 +69,7 @@ typedef struct {
     long     term_nsec;
     bool     killed_hard;/* migration: the grace period is over and we sent SIGKILL */
     uint32_t ram_mb;     /* the job's -ram limit */
-    bool     over_memory;/* macOS only: killed for using more resident memory than ram_mb */
+    bool     over_memory;/* we killed it for using up its -ram (see jobs_tick) */
     proc_sample_t sample;        /* the latest look inside the process */
     bool     have_sample;        /* false until the first look worked */
     uint64_t ram_peak_bytes;     /* the most memory any look has seen */
@@ -142,6 +142,9 @@ void pending_clear(worker_ctx_t *w);                              /* drop every 
 /* checkpoint.c: a job saves its progress in $OSN_CHECKPOINT_DIR/state; we pass it on. */
 void job_checkpoint_poll(worker_ctx_t *w, running_job_t *j);   /* new checkpoint? read it, send CHECKPOINT_DATA */
 
+/* The monotonic clock in milliseconds: deadlines and timers do not jump when the wall clock is set. */
+long long monotonic_ms(void);
+
 /* run.c: starting jobs and reporting how they ended. */
 void ctx_init(worker_ctx_t *w, int fd, uint32_t worker_id, const job_user_t *user);
 void ctx_free(worker_ctx_t *w);
@@ -159,19 +162,22 @@ int  jobs_kill_all(worker_ctx_t *w);                     /* SIGKILL, reap and cl
 
 /* drain.c: Ctrl+C means "drain": stop taking jobs, finish the ones we have, leave. */
 extern volatile sig_atomic_t drain_signalled;
-void drain_install_sigint(void);
+extern volatile sig_atomic_t stop_signalled;   /* SIGTERM / SIGHUP: kill the jobs and exit */
+void drain_install_sigint(void);               /* installs all three handlers */
 
 /* loop.c: poll the scheduler socket (and stdin, for the `drain` command), run the
    heartbeat and reap children, until the connection ends or a drain is complete. */
 typedef enum {
     LOOP_CONNECTION_ENDED,   /* the scheduler went away */
-    LOOP_DRAINED             /* drained: every job finished, the scheduler was told goodbye */
+    LOOP_DRAINED,            /* drained: every job finished, the scheduler was told goodbye */
+    LOOP_STOPPED             /* SIGTERM or SIGHUP: the worker has to go, now */
 } loop_result_t;
 loop_result_t worker_loop(worker_ctx_t *w);
 
 /* session.c: one life of the worker as seen by one scheduler connection. */
 typedef enum {
     SESSION_DRAINED,     /* drained and said goodbye: the worker is done */
+    SESSION_STOPPED,     /* told to stop (SIGTERM): its jobs are killed, the worker is done */
     SESSION_LOST,        /* registered, served jobs, then the connection ended */
     SESSION_FAILED,      /* found the scheduler but could not connect or register */
     SESSION_NO_ADDRESS   /* discovery failed and there is no fallback address */
