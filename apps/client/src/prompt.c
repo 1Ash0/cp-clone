@@ -9,6 +9,8 @@
 #include <unistd.h>
 
 #define PROMPT "client> "
+#define MAX_WORDS 64         /* words in one command line */
+#define MAX_LINE 4096        /* characters in one command line */
 
 static uint32_t next_req_id = 100;   /* LOGIN used 1 */
 
@@ -255,10 +257,16 @@ static int send_request(int fd, uint16_t type, const void *payload, uint32_t len
 /* One command line: CMD_CONTINUE, CMD_QUIT or CMD_DISCONNECTED. */
 static int run_command(int fd, char *line)
 {
-    char *argv[16];
+    char *argv[MAX_WORDS];
     int argc = 0;
-    for (char *t = strtok(line, " \t\r"); t && argc < 16; t = strtok(NULL, " \t\r"))
+    for (char *t = strtok(line, " \t\r"); t; t = strtok(NULL, " \t\r")) {
+        if (argc == MAX_WORDS) {        /* never drop words silently: a lost flag changes what the command means */
+            printf("Too many words on that line (the limit is %d). Nothing was sent.\n", MAX_WORDS);
+            show_prompt();
+            return CMD_CONTINUE;
+        }
         argv[argc++] = t;
+    }
     if (argc == 0) { show_prompt(); return CMD_CONTINUE; }
 
     const char *cmd = argv[0];
@@ -329,8 +337,9 @@ client_exit_t client_run(int fd)
     if (!buf) return CLIENT_QUIT;
     client_exit_t why = CLIENT_QUIT;
 
-    char line[256];
+    char line[MAX_LINE];
     size_t llen = 0;
+    bool too_long = false;
     struct pollfd pf[2] = { { .fd = STDIN_FILENO, .events = POLLIN },
                             { .fd = fd,           .events = POLLIN } };
     show_prompt();
@@ -348,10 +357,17 @@ client_exit_t client_run(int fd)
             if (r <= 0) break;                   /* EOF (Ctrl+D): leave */
             if (ch != '\n') {
                 if (llen < sizeof line - 1) line[llen++] = ch;
+                else too_long = true;
                 continue;
             }
             line[llen] = '\0';
             llen = 0;
+            if (too_long) {                     /* a cut-off command could mean something else: refuse it */
+                too_long = false;
+                printf("That line is too long (the limit is %d characters). Nothing was sent.\n", MAX_LINE - 1);
+                show_prompt();
+                continue;
+            }
             int next = run_command(fd, line);
             if (next == CMD_QUIT) break;
             if (next == CMD_DISCONNECTED) { why = CLIENT_DISCONNECTED; break; }

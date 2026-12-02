@@ -3,7 +3,7 @@
 
     make SAN=1 && make tests && python3 tests/scripts/robust.py [section ...]
 
-Sections: term fuzz queue stress bigfile output cli
+Sections: prompt term fuzz queue stress bigfile output cli
 Every section starts its own scheduler (and workers) on a private port and, at the end, looks in
 their logs for sanitizer reports. Nothing here needs root.
 """
@@ -471,6 +471,32 @@ def section_cli():
           f"no discovery and no fallback: error and exit after about 3 x 2 s ({time.time() - t0:.1f} s)")
 
 
+# ---------------------------------------------------------------- the client prompt never loses words
+def section_prompt():
+    cl = Cluster("prompt", workers=0)
+    p = subprocess.Popen(["./client", "127.0.0.1", str(cl.port), "-user", "pp", "-discovery-port", str(cl.port + 1000)],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(1.0)
+    base = "submit tests/bin/hello -cores 1 -ram 50 -time 10 -prio 2"
+    for line in [base + " -gpu 0 -group 3 -depends-on 1 -bogus",             # 17 words: the last one must not be dropped
+                 base + " -preemptible",                                       # an ordinary command still works
+                 " " * 300 + "status 1",                                      # leading blanks must not eat the command
+                 "a " * 70,                                                    # 70 words
+                 "x" * 5000]:                                                  # 5000 characters
+        p.stdin.write((line + "\n").encode())
+        p.stdin.flush()
+        time.sleep(0.4)
+    p.stdin.close()
+    p.wait(timeout=10)
+    out = p.stdout.read().decode(errors="replace")
+    check("invalid option '-bogus'" in out, "a 17-word command is read to its last word (the bad flag is reported, not silently dropped)")
+    check("Job ID assigned: 1" in out, "a normal submit with -preemptible still works")
+    check("[Job 1] Status: QUEUED" in out, "a command after 300 blanks is not cut off")
+    check("Too many words" in out, "a 70-word line is refused with a clear message")
+    check("too long" in out, "a 5000-character line is refused with a clear message")
+    cl.stop()
+
+
 # ---------------------------------------------------------------- SIGTERM / SIGHUP on a worker
 def section_term():
     for sig in (signal.SIGTERM, signal.SIGHUP):
@@ -502,7 +528,7 @@ def section_term():
         cl.stop()
 
 
-SECTIONS = {"term": section_term, "fuzz": section_fuzz, "queue": section_queue, "stress": section_stress, "bigfile": section_bigfile,
+SECTIONS = {"prompt": section_prompt, "term": section_term, "fuzz": section_fuzz, "queue": section_queue, "stress": section_stress, "bigfile": section_bigfile,
             "output": section_output, "cli": section_cli}
 
 if __name__ == "__main__":
