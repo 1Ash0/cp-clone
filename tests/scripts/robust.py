@@ -314,10 +314,15 @@ def section_stress():
             c.send(SUBMIT, submit_payload(binary="./sample_test/hello", secs=30), 1000 + i)
         mine = 0
         end = time.time() + 120
+        quiet = time.time()                 # a slow machine (macOS spawns jobs slowly) may be silent for a while
         while mine < PER and time.time() < end:
             m = c.recv(5)
             if m is None:
-                break
+                if time.time() - quiet > 60:
+                    break
+                time.sleep(0.2)
+                continue
+            quiet = time.time()
             if m[0] == SUBMIT_RESP:
                 with lock:
                     ids.append(struct.unpack("!I", m[2][1:5])[0])
